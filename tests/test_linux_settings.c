@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
     CHECK(civ_linux_settings_key_input(&original, SDL_SCANCODE_Q) == 0u);
 
     /* Round trip of every field, including names with spaces and symbols. */
-    original.integer_scale = 3;
+    original.integer_scale = CIV_LINUX_INTEGER_SCALE_LARGEST;
     original.pause_on_focus_loss = 1;
     original.auto_run_on_load = 1;
     original.skip_intro = 0;
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
     /* Out-of-range and conflicting values are sanitised. */
     CHECK(civ_linux_path_join(path, sizeof(path), argv[1], "bad.ini"));
     CHECK(write_text(path,
-        "[General]\nIntegerScale=9\nSnapshotSlot=0\n"
+        "[General]\nIntegerScale=11\nSnapshotSlot=0\n"
         "GameSpeedPercent=175\nFastForwardPercent=100\n"
         "[Display]\nBackend=bogus\n"
         "[Input]\nKey0=Escape\nKey1=Down\nGamepadAction3=99\n"
@@ -120,6 +120,19 @@ int main(int argc, char **argv) {
     CHECK(loaded.pad_actions[CIV_LINUX_PAD_FAST_FORWARD][0] ==        /* junk ignored */
           CIV_GAMEPAD_RIGHT_TRIGGER);
     CHECK(original.pad_actions[CIV_LINUX_PAD_MENU][0] == CIV_GAMEPAD_GUIDE);
+
+    /* Whole-number scales: the largest that fits on 1440p and 1080p, a
+       requested scale reduced to fit, and no whole scale below 1x. */
+    CHECK(civ_linux_integer_scale_fit(CIV_LINUX_INTEGER_SCALE_LARGEST, 2560, 1440, 256, 224) == 6);
+    CHECK(civ_linux_integer_scale_fit(CIV_LINUX_INTEGER_SCALE_LARGEST, 1920, 1080, 256, 224) == 4);
+    CHECK(civ_linux_integer_scale_fit(CIV_LINUX_INTEGER_SCALE_LARGEST, 2560, 1440, 398, 224) == 6);
+    CHECK(civ_linux_integer_scale_fit(CIV_LINUX_INTEGER_SCALE_LARGEST, 1920, 1080, 398, 224) == 4);
+    CHECK(civ_linux_integer_scale_fit(3, 2560, 1440, 256, 224) == 3);
+    CHECK(civ_linux_integer_scale_fit(10, 2560, 1440, 256, 224) == 6);
+    CHECK(civ_linux_integer_scale_fit(2, 1536, 1344, 256, 224) == 2);
+    CHECK(civ_linux_integer_scale_fit(6, 1536, 1343, 256, 224) == 5);
+    CHECK(civ_linux_integer_scale_fit(1, 255, 224, 256, 224) == 0);
+    CHECK(civ_linux_integer_scale_fit(CIV_LINUX_INTEGER_SCALE_FIT, 2560, 1440, 256, 224) == 0);
 
     /* Reserved launcher keys and duplicates are rejected. */
     original.key_bindings[0] = SDL_SCANCODE_F5;
