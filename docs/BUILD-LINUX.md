@@ -66,6 +66,13 @@ the game is paused:
 | F8 | Capture the current game frame (full screen captures the screen) |
 | F11, Alt+Enter | Toggle full screen while playing |
 | Tab (hold) | Fast-forward (200-800%, sound muted) |
+
+Controller (defaults, rebindable under Controls → Launcher actions):
+Guide or Back+Start pauses and shows the pause panel, holding the right
+trigger fast-forwards, left trigger + D-pad Up/Down saves/loads the current
+snapshot slot. In all launcher menus the D-pad or left stick moves, A selects
+and B goes back (B on the pause panel resumes). Controls held for a launcher
+action are not passed to the game.
 | Ctrl+O / Ctrl+Q | Open a ROM / Quit |
 
 Default SNES keys: arrows, D = B, F = A, A = Y, S = X, E = L, R = R, G = Start,

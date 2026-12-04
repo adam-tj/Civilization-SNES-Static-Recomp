@@ -91,8 +91,39 @@ static int control_pressed(SDL_Gamepad *gamepad, int control) {
         case CIV_GAMEPAD_BACK: return SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_BACK);
         case CIV_GAMEPAD_LEFT_STICK_BUTTON: return SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_STICK);
         case CIV_GAMEPAD_RIGHT_STICK_BUTTON: return SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+        case CIV_GAMEPAD_GUIDE: return SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_GUIDE);
         default: return 0;
     }
+}
+
+static const uint16_t g_snes_masks[CIV_GAMEPAD_BINDING_COUNT] = {
+    CIVILIZATION_INPUT_UP, CIVILIZATION_INPUT_DOWN, CIVILIZATION_INPUT_LEFT,
+    CIVILIZATION_INPUT_RIGHT, CIVILIZATION_INPUT_B, CIVILIZATION_INPUT_A,
+    CIVILIZATION_INPUT_Y, CIVILIZATION_INPUT_X, CIVILIZATION_INPUT_L,
+    CIVILIZATION_INPUT_R, CIVILIZATION_INPUT_START, CIVILIZATION_INPUT_SELECT
+};
+
+uint16_t civ_gamepad_snes_mask(const CivGamepadInput *input,
+                               const int bindings[CIV_GAMEPAD_BINDING_COUNT],
+                               uint32_t suppressed) {
+    uint16_t result = 0u;
+    int index;
+    if (!input || !input->handle || !bindings) return 0u;
+    for (index = 0; index < CIV_GAMEPAD_BINDING_COUNT; ++index) {
+        int control = bindings[index];
+        if (control < CIV_GAMEPAD_DPAD_UP || control > CIV_GAMEPAD_CONTROL_LAST) continue;
+        if (suppressed & CIV_GAMEPAD_CONTROL_BIT(control)) continue;
+        if (control_pressed(input->handle, control)) result |= g_snes_masks[index];
+    }
+    return result;
+}
+
+int civ_gamepad_control_pressed(const CivGamepadInput *input, int control) {
+    return input && input->handle && control_pressed(input->handle, control);
+}
+
+SDL_Gamepad *civ_gamepad_handle(const CivGamepadInput *input) {
+    return civ_gamepad_connected(input) ? input->handle : NULL;
 }
 
 static void refresh(CivGamepadInput *input) {
@@ -107,22 +138,16 @@ static void refresh(CivGamepadInput *input) {
     }
 }
 
+void civ_gamepad_refresh(CivGamepadInput *input) {
+    if (!input || !input->initialized) return;
+    refresh(input);
+}
+
 uint16_t civ_gamepad_poll(CivGamepadInput *input,
                           const int bindings[CIV_GAMEPAD_BINDING_COUNT]) {
-    static const uint16_t masks[CIV_GAMEPAD_BINDING_COUNT] = {
-        CIVILIZATION_INPUT_UP, CIVILIZATION_INPUT_DOWN, CIVILIZATION_INPUT_LEFT,
-        CIVILIZATION_INPUT_RIGHT, CIVILIZATION_INPUT_B, CIVILIZATION_INPUT_A,
-        CIVILIZATION_INPUT_Y, CIVILIZATION_INPUT_X, CIVILIZATION_INPUT_L,
-        CIVILIZATION_INPUT_R, CIVILIZATION_INPUT_START, CIVILIZATION_INPUT_SELECT
-    };
-    uint16_t result = 0u;
-    int index;
     if (!input || !input->initialized || !bindings) return 0u;
     refresh(input);
-    if (!input->handle) return 0u;
-    for (index = 0; index < CIV_GAMEPAD_BINDING_COUNT; ++index)
-        if (control_pressed(input->handle, bindings[index])) result |= masks[index];
-    return result;
+    return civ_gamepad_snes_mask(input, bindings, 0u);
 }
 
 int civ_gamepad_connected(const CivGamepadInput *input) {
@@ -158,7 +183,7 @@ const char *civ_gamepad_control_name(int control) {
         "East / right face button", "West / left face button",
         "North / top face button", "Left shoulder", "Right shoulder",
         "Left trigger", "Right trigger", "Start / Menu", "Back / View",
-        "Left stick button", "Right stick button"
+        "Left stick button", "Right stick button", "Guide / Home"
     };
     if (control < CIV_GAMEPAD_DPAD_UP || control > CIV_GAMEPAD_CONTROL_LAST)
         return "Unknown gamepad control";
