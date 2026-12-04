@@ -43,6 +43,7 @@ typedef struct CivLinuxSettings {
     int integer_scale;          /* 0 = fit, 1..4 = preferred integer scale */
     int pause_on_focus_loss;
     int auto_run_on_load;
+    int skip_intro;             /* fast-forward the KOEI logo and press Start */
     int fullscreen_on_play;
     int show_fps_counter;
     int ntsc_frame_lock;
