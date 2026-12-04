@@ -65,6 +65,7 @@ the game is paused:
 | F7 | Run the selected ROM |
 | F8 | Capture the current game frame (full screen captures the screen) |
 | F11, Alt+Enter | Toggle full screen while playing |
+| Tab (hold) | Fast-forward (200-800%, sound muted) |
 | Ctrl+O / Ctrl+Q | Open a ROM / Quit |
 
 Default SNES keys: arrows, D = B, F = A, A = Y, S = X, E = L, R = R, G = Start,
@@ -86,6 +87,15 @@ locations because the program itself may be read-only (Nix store):
 
 Set `CIVILIZATION_SNES_RECOMP_HOME=/some/dir` to keep all of them in one
 directory instead.
+
+Game speed (Settings, F4): 100% is the real console rate (60.0988 Hz);
+150%, 200% and 300% run the whole game 1.5x, 2x or 3x faster (90, 120 or
+180 frames per second). The game's logic, animations and music are all
+counted in frames, so a higher frame rate is a faster game, not a smoother
+one: the sound plays correspondingly faster and higher. Keep the NTSC frame
+lock on to see every frame; with it off, presentation stays near 60 Hz while
+the game still runs at the chosen speed. Holding Tab fast-forwards at the
+"Fast-forward" speed (default 400%) with sound muted.
 
 Audio: the core's native 32,040 Hz stereo PCM goes to an SDL audio stream
 (PipeWire, PulseAudio or ALSA), which resamples it for the device. Frame pacing

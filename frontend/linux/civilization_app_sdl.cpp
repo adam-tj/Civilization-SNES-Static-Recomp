@@ -95,10 +95,14 @@ struct App {
     bool picked_failed = false;
     std::atomic<bool> file_dialog_open{false};
 
-    // Exact rational NTSC pacing (39375000 / 655171 Hz).
+    // Exact rational NTSC pacing (39375000 / 655171 Hz), scaled by the game
+    // speed: one frame lasts (1e9 * 655171 * 100) / (39375000 * percent) ns.
     uint64_t frame_ns_base = 0u;
     uint64_t frame_ns_remainder = 0u;
+    uint64_t frame_ns_divisor = 1u;
     uint64_t remainder_accumulator = 0u;
+    int active_speed_percent = 100;
+    bool fast_forward_held = false;
     uint64_t next_deadline_ns = 0u;
     uint64_t last_render_ns = 0u;
 
@@ -209,11 +213,16 @@ uint16_t current_gameplay_input() {
 
 // ---------------------------------------------------------------- pacing
 
-void init_pacing_constants() {
+void set_pacing_speed(int percent) {
     const uint64_t total = 1000000000ull *
-        CIVILIZATION_RECOMP_PRESENTATION_FPS_DENOMINATOR;
-    g.frame_ns_base = total / CIVILIZATION_RECOMP_PRESENTATION_FPS_NUMERATOR;
-    g.frame_ns_remainder = total % CIVILIZATION_RECOMP_PRESENTATION_FPS_NUMERATOR;
+        CIVILIZATION_RECOMP_PRESENTATION_FPS_DENOMINATOR * 100ull;
+    if (percent < 25) percent = 25;
+    g.active_speed_percent = percent;
+    g.frame_ns_divisor = static_cast<uint64_t>(CIVILIZATION_RECOMP_PRESENTATION_FPS_NUMERATOR) *
+                         static_cast<uint64_t>(percent);
+    g.frame_ns_base = total / g.frame_ns_divisor;
+    g.frame_ns_remainder = total % g.frame_ns_divisor;
+    g.remainder_accumulator = 0u;
 }
 
 void reset_pacing_clock() {
@@ -224,11 +233,18 @@ void reset_pacing_clock() {
 void advance_frame_deadline() {
     uint64_t step = g.frame_ns_base;
     g.remainder_accumulator += g.frame_ns_remainder;
-    if (g.remainder_accumulator >= CIVILIZATION_RECOMP_PRESENTATION_FPS_NUMERATOR) {
-        g.remainder_accumulator -= CIVILIZATION_RECOMP_PRESENTATION_FPS_NUMERATOR;
+    if (g.remainder_accumulator >= g.frame_ns_divisor) {
+        g.remainder_accumulator -= g.frame_ns_divisor;
         step += 1u;
     }
     g.next_deadline_ns += step;
+}
+
+int effective_speed_percent() {
+    int speed = g.settings.game_speed_percent;
+    if (g.fast_forward_held && g.settings.fast_forward_percent > speed)
+        speed = g.settings.fast_forward_percent;
+    return speed;
 }
 
 void reset_frame_statistics() {
@@ -248,6 +264,10 @@ void update_window_title() {
         title = g.settings.show_fps_counter
             ? format("%s - %.1f FPS", kAppTitle, g.presented_fps)
             : std::string(kAppTitle);
+        if (g.fast_forward_held)
+            title += format(" - Fast-forward %d%%", g.active_speed_percent);
+        else if (g.active_speed_percent != 100)
+            title += format(" - Speed %d%%", g.active_speed_percent);
     } else {
         title = format("%s - Launcher", kAppTitle);
     }
@@ -289,7 +309,30 @@ bool open_audio() {
                           error[0] ? error : "unknown error"));
         return false;
     }
+    civ_sdl_audio_set_speed(&g.audio, g.active_speed_percent / 100.0);
+    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held);
     return true;
+}
+
+// Applies the current game speed (setting, or fast-forward while Tab is
+// held) to frame pacing and audio playback.  Sound keeps playing, faster and
+// higher, at a fixed speed setting; it is muted during fast-forward.
+void apply_speed() {
+    int speed = effective_speed_percent();
+    if (speed != g.active_speed_percent) {
+        set_pacing_speed(speed);
+        reset_pacing_clock();
+        g.fps_window_start_ns = 0u;
+    }
+    civ_sdl_audio_set_speed(&g.audio, speed / 100.0);
+    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held);
+    update_window_title();
+}
+
+void set_fast_forward(bool held) {
+    if (g.fast_forward_held == held) return;
+    g.fast_forward_held = held;
+    apply_speed();
 }
 
 // ---------------------------------------------------------------- SRAM
@@ -393,6 +436,7 @@ void show_message(const std::string &title, const std::string &text) {
 void pause_game(const char *message) {
     civ_sdl_audio_pause(&g.audio);
     g.paused = true;
+    set_fast_forward(false);
     civ_input_latch_reset(&g.keys);
     g.gamepad_input = 0u;
     apply_presentation(false);
@@ -960,9 +1004,13 @@ void on_key_down(const SDL_KeyboardEvent &key) {
             case SDL_SCANCODE_F11: toggle_fullscreen_setting(); return;
             case SDL_SCANCODE_1: save_current_snapshot(); return;
             case SDL_SCANCODE_2: load_current_snapshot(); return;
+            case SDL_SCANCODE_TAB:
+                if (g.game && !g.paused) set_fast_forward(true);
+                return;
             default: break;
         }
     }
+    if (code == SDL_SCANCODE_TAB) return;
     if (g.game && !g.paused && keyboard_gameplay_active()) {
         uint16_t mask = civ_linux_settings_key_input(&g.settings, code);
         if (mask)
@@ -972,6 +1020,10 @@ void on_key_down(const SDL_KeyboardEvent &key) {
 }
 
 void on_key_up(const SDL_KeyboardEvent &key) {
+    if (key.scancode == SDL_SCANCODE_TAB) {
+        set_fast_forward(false);
+        return;
+    }
     if (!g.game || g.paused) return;
     uint16_t mask = civ_linux_settings_key_input(&g.settings, key.scancode);
     if (mask) civ_input_latch_release(&g.keys, mask);
@@ -988,6 +1040,7 @@ void handle_event(const SDL_Event &event) {
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             civ_input_latch_reset(&g.keys);
+            set_fast_forward(false);
             if (g.settings.pause_on_focus_loss && g.game && !g.paused)
                 pause_game("Paused because the window lost focus.");
             break;
@@ -1074,6 +1127,7 @@ std::string welcome_text() {
         "F7 - Run the selected ROM\n"
         "F8 - Capture the current game frame\n"
         "F11 or Alt+Enter - Toggle full screen while playing\n"
+        "Tab (hold) - Fast-forward (speed and game speed are in Settings)\n"
         "Ctrl+O - Open a ROM, Ctrl+Q - Quit\n\n"
         "ROM title: Civilization\n"
         "Region: USA NTSC\n"
@@ -1124,8 +1178,30 @@ void draw_settings_dialog() {
     if (ImGui::Checkbox("Widescreen map view (398x224)", &value)) g.edit.widescreen = value;
     value = g.edit.fullscreen_on_play != 0;
     if (ImGui::Checkbox("Use full screen when playing", &value)) g.edit.fullscreen_on_play = value;
+    {
+        static const char *speed_labels[CIV_LINUX_GAME_SPEED_COUNT] = {
+            "100% - normal (60 Hz)", "150% (90 Hz)", "200% (120 Hz)", "300% (180 Hz)"};
+        int index = 0;
+        for (int n = 0; n < CIV_LINUX_GAME_SPEED_COUNT; ++n)
+            if (civ_linux_game_speeds[n] == g.edit.game_speed_percent) index = n;
+        if (ImGui::Combo("Game speed", &index, speed_labels, CIV_LINUX_GAME_SPEED_COUNT))
+            g.edit.game_speed_percent = civ_linux_game_speeds[index];
+        ImGui::SetItemTooltip("Runs the whole game faster: animations, AI turns and music\n"
+                              "(sound plays faster and higher, as the console produces it).");
+    }
+    {
+        static const char *ff_labels[CIV_LINUX_FAST_FORWARD_COUNT] = {
+            "200%", "300%", "400%", "800%"};
+        int index = 0;
+        for (int n = 0; n < CIV_LINUX_FAST_FORWARD_COUNT; ++n)
+            if (civ_linux_fast_forward_speeds[n] == g.edit.fast_forward_percent) index = n;
+        if (ImGui::Combo("Fast-forward (hold Tab)", &index, ff_labels,
+                         CIV_LINUX_FAST_FORWARD_COUNT))
+            g.edit.fast_forward_percent = civ_linux_fast_forward_speeds[index];
+        ImGui::SetItemTooltip("Speed while Tab is held. Sound is muted while fast-forwarding.");
+    }
     value = g.edit.ntsc_frame_lock != 0;
-    if (ImGui::Checkbox("Lock to exact NTSC frame rate (60.0988 Hz)", &value)) g.edit.ntsc_frame_lock = value;
+    if (ImGui::Checkbox("Lock to exact NTSC frame rate (60.0988 Hz x speed)", &value)) g.edit.ntsc_frame_lock = value;
     value = g.edit.show_fps_counter != 0;
     if (ImGui::Checkbox("Show FPS in the title bar", &value)) g.edit.show_fps_counter = value;
     value = g.edit.pause_on_focus_loss != 0;
@@ -1138,6 +1214,9 @@ void draw_settings_dialog() {
         g.settings.integer_scale = g.edit.integer_scale;
         g.settings.fullscreen_on_play = g.edit.fullscreen_on_play;
         g.settings.ntsc_frame_lock = g.edit.ntsc_frame_lock;
+        g.settings.game_speed_percent = g.edit.game_speed_percent;
+        g.settings.fast_forward_percent = g.edit.fast_forward_percent;
+        apply_speed();
         g.settings.show_fps_counter = g.edit.show_fps_counter;
         g.settings.pause_on_focus_loss = g.edit.pause_on_focus_loss;
         g.settings.auto_run_on_load = g.edit.auto_run_on_load;
@@ -1648,7 +1727,9 @@ void run_frame_loop_iteration() {
         return;
     }
 
-    if (g.settings.ntsc_frame_lock) {
+    // Fast-forward mutes audio, so it cannot be the throttle: always pace it
+    // with the (speed-scaled) frame clock.
+    if (g.settings.ntsc_frame_lock || g.fast_forward_held) {
         uint64_t now = SDL_GetTicksNS();
         if (now < g.next_deadline_ns) {
             SDL_DelayPrecise(g.next_deadline_ns - now);
@@ -1668,7 +1749,9 @@ void run_frame_loop_iteration() {
             g.remainder_accumulator = 0u;
             g.next_deadline_ns = after;
         }
-        render();
+        // Present every frame up to ~250 per second (all frames at 100-300%);
+        // beyond that, presenting would only slow emulation down.
+        if (after - g.last_render_ns >= 4000000ull) render();
         return;
     }
 
@@ -1776,7 +1859,7 @@ int main(int argc, char **argv) {
     }
     bool settings_existed = civ_linux_settings_load(&g.settings, g.paths.settings_path) != 0;
     if (!settings_existed) save_settings();
-    init_pacing_constants();
+    set_pacing_speed(effective_speed_percent());
 
     // Window sized for a 4:3 game area plus menu and status bars.
     float content_scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());

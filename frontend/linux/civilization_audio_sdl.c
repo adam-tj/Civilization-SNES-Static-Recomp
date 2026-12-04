@@ -79,6 +79,7 @@ int civ_sdl_audio_open(CivSdlAudio *audio, const char *device_name,
     audio->target_frames =
         (uint32_t)(CORE_RATE * (BASE_TARGET_MS + extra_latency_ms) / 1000);
     audio->ratio = 1.0;
+    audio->speed = 1.0;
     civ_sdl_audio_set_volume(audio, volume_percent);
     /* SDL opens device streams paused; stay paused until play + priming. */
     return 1;
@@ -126,16 +127,41 @@ void civ_sdl_audio_resume(CivSdlAudio *audio) {
     civ_sdl_audio_clear(audio);
     audio->integral = 0.0;
     audio->ratio = 1.0;
-    (void)SDL_SetAudioStreamFrequencyRatio(audio->stream, 1.0f);
+    (void)SDL_SetAudioStreamFrequencyRatio(audio->stream, (float)audio->speed);
     audio->running = 1;
     audio->primed = 0;
+}
+
+void civ_sdl_audio_set_speed(CivSdlAudio *audio, double speed) {
+    if (!audio) return;
+    if (speed < 0.25) speed = 0.25;
+    if (speed > 8.0) speed = 8.0;
+    audio->speed = speed;
+    if (audio->stream)
+        (void)SDL_SetAudioStreamFrequencyRatio(audio->stream,
+                                               (float)(audio->speed * audio->ratio));
+}
+
+void civ_sdl_audio_set_muted(CivSdlAudio *audio, int muted) {
+    if (!audio) return;
+    muted = muted ? 1 : 0;
+    if (audio->muted == muted) return;
+    audio->muted = muted;
+    if (!audio->stream) return;
+    if (muted) {
+        (void)SDL_PauseAudioStreamDevice(audio->stream);
+        civ_sdl_audio_clear(audio);
+        audio->primed = 0;
+    } else if (audio->running) {
+        civ_sdl_audio_resume(audio);
+    }
 }
 
 void civ_sdl_audio_pump(CivSdlAudio *audio, CivilizationRecomp *game) {
     int16_t buffer[1024u * 2u];
     size_t frames;
     if (!game) return;
-    if (!audio || !audio->stream) {
+    if (!audio || !audio->stream || audio->muted) {
         (void)civilization_recomp_audio_discard(game);
         return;
     }
@@ -157,7 +183,7 @@ void civ_sdl_audio_regulate(CivSdlAudio *audio) {
     uint32_t queued;
     double error;
     double ratio;
-    if (!audio || !audio->stream || !audio->running) return;
+    if (!audio || !audio->stream || !audio->running || audio->muted) return;
     queued = civ_sdl_audio_queued_frames(audio);
     if (!audio->primed) {
         /* Let the queue reach its target before the device starts so the
@@ -196,7 +222,8 @@ void civ_sdl_audio_regulate(CivSdlAudio *audio) {
     if (ratio > 1.0 + RATIO_LIMIT) ratio = 1.0 + RATIO_LIMIT;
     if (ratio < 1.0 - RATIO_LIMIT) ratio = 1.0 - RATIO_LIMIT;
     audio->ratio = ratio;
-    (void)SDL_SetAudioStreamFrequencyRatio(audio->stream, (float)ratio);
+    (void)SDL_SetAudioStreamFrequencyRatio(audio->stream,
+                                           (float)(audio->speed * ratio));
 }
 
 void civ_sdl_audio_stats(const CivSdlAudio *audio, CivSdlAudioStats *stats) {

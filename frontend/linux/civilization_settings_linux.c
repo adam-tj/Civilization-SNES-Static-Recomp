@@ -27,6 +27,16 @@ static const char *const g_binding_names[CIV_LINUX_BINDING_COUNT] = {
     "SNES L", "SNES R", "Start", "Select"
 };
 
+const int civ_linux_game_speeds[CIV_LINUX_GAME_SPEED_COUNT] = {100, 150, 200, 300};
+const int civ_linux_fast_forward_speeds[CIV_LINUX_FAST_FORWARD_COUNT] = {200, 300, 400, 800};
+
+static int speed_allowed(int value, const int *allowed, int count) {
+    int index;
+    for (index = 0; index < count; ++index)
+        if (allowed[index] == value) return 1;
+    return 0;
+}
+
 uint16_t civ_linux_binding_mask(int action) {
     if (action < 0 || action >= CIV_LINUX_BINDING_COUNT) return 0u;
     return g_binding_masks[action];
@@ -41,6 +51,8 @@ void civ_linux_settings_defaults(CivLinuxSettings *s) {
     if (!s) return;
     memset(s, 0, sizeof(*s));
     s->ntsc_frame_lock = 1;
+    s->game_speed_percent = 100;
+    s->fast_forward_percent = 400;
     s->widescreen = 1;
     s->snapshot_slot = 1;
     s->input_source = CIV_LINUX_INPUT_SOURCE_KEYBOARD;
@@ -79,7 +91,8 @@ void civ_linux_settings_classic_keys(CivLinuxSettings *s) {
 int civ_linux_key_is_reserved(int scancode) {
     return scancode == SDL_SCANCODE_ESCAPE ||
            (scancode >= SDL_SCANCODE_F1 && scancode <= SDL_SCANCODE_F12) ||
-           scancode == SDL_SCANCODE_1 || scancode == SDL_SCANCODE_2;
+           scancode == SDL_SCANCODE_1 || scancode == SDL_SCANCODE_2 ||
+           scancode == SDL_SCANCODE_TAB;
 }
 
 int civ_linux_key_bindings_valid(const int bindings[CIV_LINUX_BINDING_COUNT]) {
@@ -145,6 +158,8 @@ static void apply_value(CivLinuxSettings *s, const char *section,
         else if (strcmp(key, "FullScreenOnPlay") == 0) parse_bool(value, &s->fullscreen_on_play);
         else if (strcmp(key, "ShowFpsCounter") == 0) parse_bool(value, &s->show_fps_counter);
         else if (strcmp(key, "NtscFrameLock") == 0) parse_bool(value, &s->ntsc_frame_lock);
+        else if (strcmp(key, "GameSpeedPercent") == 0) (void)parse_int(value, &s->game_speed_percent);
+        else if (strcmp(key, "FastForwardPercent") == 0) (void)parse_int(value, &s->fast_forward_percent);
         else if (strcmp(key, "SnapshotSlot") == 0) (void)parse_int(value, &s->snapshot_slot);
         else if (strcmp(key, "WelcomeShown") == 0) parse_bool(value, &s->welcome_shown);
     } else if (strcmp(section, "Display") == 0) {
@@ -179,6 +194,12 @@ static void sanitize(CivLinuxSettings *s) {
     int index;
     civ_linux_settings_defaults(&defaults);
     if (s->integer_scale < 0 || s->integer_scale > 4) s->integer_scale = 0;
+    if (!speed_allowed(s->game_speed_percent, civ_linux_game_speeds,
+                       CIV_LINUX_GAME_SPEED_COUNT))
+        s->game_speed_percent = defaults.game_speed_percent;
+    if (!speed_allowed(s->fast_forward_percent, civ_linux_fast_forward_speeds,
+                       CIV_LINUX_FAST_FORWARD_COUNT))
+        s->fast_forward_percent = defaults.fast_forward_percent;
     if (s->snapshot_slot < 1 || s->snapshot_slot > CIV_LINUX_SNAPSHOT_SLOTS)
         s->snapshot_slot = 1;
     if (s->audio_volume_percent < 0) s->audio_volume_percent = 0;
@@ -287,6 +308,8 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
     append(&buffer, "FullScreenOnPlay=%d\n", s->fullscreen_on_play);
     append(&buffer, "ShowFpsCounter=%d\n", s->show_fps_counter);
     append(&buffer, "NtscFrameLock=%d\n", s->ntsc_frame_lock);
+    append(&buffer, "GameSpeedPercent=%d\n", s->game_speed_percent);
+    append(&buffer, "FastForwardPercent=%d\n", s->fast_forward_percent);
     append(&buffer, "SnapshotSlot=%d\n", s->snapshot_slot);
     append(&buffer, "WelcomeShown=%d\n", s->welcome_shown);
     append(&buffer, "\n[Display]\n");
