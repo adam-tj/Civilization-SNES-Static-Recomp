@@ -5,7 +5,7 @@ The Civilization ROM is external and must match `ROM-REQUIREMENTS.txt`.
 ## NixOS / Nix (flake)
 
 ```sh
-nix run github:Junior-Jones/Civilization-SNES-Static-Recomp -- /path/to/Civilization-USA.sfc
+nix run github:adam-tj/Civilization-SNES-Static-Recomp -- /path/to/Civilization-USA.sfc
 # or, from a checkout:
 nix run . -- /path/to/Civilization-USA.sfc
 nix build            # ./result/bin/civilization-snes-recomp

@@ -55,7 +55,7 @@
 
         meta = {
           description = "Ahead-of-time static recompilation of Civilization (SNES, USA) - bring your own ROM";
-          homepage = "https://github.com/Junior-Jones/Civilization-SNES-Static-Recomp";
+          homepage = "https://github.com/adam-tj/Civilization-SNES-Static-Recomp";
           mainProgram = "civilization-snes-recomp";
           platforms = systems;
         };
