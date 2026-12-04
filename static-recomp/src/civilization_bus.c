@@ -81,6 +81,45 @@ static int io_bank(uint8_t bank) {
     return bank <= 0x3Fu || (bank >= 0x80u && bank <= 0xBFu);
 }
 
+/* Source-proved CPU open-bus reads.
+
+   The Jump city list (C3:B554 loop -> C3:B592, and the selection handler at
+   C3:B5C8) computes its table index as ((Y + word[$020E]) * 2) and reads
+   LDA $0106,Y with a 16-bit accumulator.  The game also uses $020F as an
+   8-bit DMA chunk counter (C1:6CF7-C1:6F40) that is left at $16, and the
+   Jump path never clears it, so the index lands in the unmapped
+   $2200-$3FFF window ($00:2D06 onwards).  On hardware no device drives the
+   data bus there, so the CPU reads back the last byte it fetched: the
+   operand high byte of `B9 06 01`, i.e. $01 for both bytes of the word.
+   The list then renders and selects normally.
+
+   Only these exact instruction contexts and only the unmapped window are
+   admitted; every other unmapped read still fails closed. */
+typedef struct CivOpenBusSite {
+    uint8_t pbr;
+    uint16_t pc;
+    uint8_t bus_value;
+} CivOpenBusSite;
+
+static const CivOpenBusSite civ_open_bus_sites[] = {
+    {0xC3u, 0xB59Cu, 0x01u}, /* B9 06 01  LDA $0106,Y  (list entry) */
+    {0xC3u, 0xB5D9u, 0x01u}, /* B9 06 01  LDA $0106,Y  (selection)  */
+};
+
+static int civ_open_bus_read(const CivRecomp *i, uint8_t bank, uint16_t local,
+                             uint8_t *value) {
+    size_t n;
+    if (!io_bank(bank) || local < 0x2200u || local >= 0x4000u) return 0;
+    for (n = 0u; n < sizeof(civ_open_bus_sites) / sizeof(civ_open_bus_sites[0]); ++n) {
+        if (i->cpu.pbr == civ_open_bus_sites[n].pbr &&
+            i->cpu.pc == civ_open_bus_sites[n].pc) {
+            *value = civ_open_bus_sites[n].bus_value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 
 
 
@@ -174,6 +213,7 @@ int civ_bus_read8(CivRecomp *i, uint32_t address, uint8_t *value) {
     }
     cartridge_result=civ_cartridge_read(i,bank,local,value);
     if(cartridge_result>=0)return cartridge_result;
+    if(civ_open_bus_read(i,bank,local,value))return 1;
     return civ_fail_frontier(i,"Static bus read reached an unsupported/unproved address.",NULL);
 }
 int civ_bus_read16(CivRecomp *i, uint32_t address, uint16_t *value) {
