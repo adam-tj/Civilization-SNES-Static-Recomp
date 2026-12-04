@@ -1144,10 +1144,16 @@ void service_gamepad() {
     }
     ImGuiIO &io = ImGui::GetIO();
     const bool capturing = any_capture_active();
-    // While a binding is being captured, controller presses must not also
-    // move the menu focus.
-    if (capturing) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
-    else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    // Menu navigation only while the launcher UI is visible.  During play
+    // the game owns the controller and keyboard (ImGui would otherwise react
+    // to e.g. the west face button or Tab with its window-switching
+    // highlight).  While a binding is being captured, controller presses
+    // must not also move the menu focus.
+    const bool ui_visible = g.paused || !g.game;
+    if (ui_visible && !capturing) io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+    if (ui_visible) io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
 
     const uint32_t pressed = pressed_gamepad_controls();
     if (pressed & ~g.previous_pad_controls) g.ui_gamepad = true;
@@ -1995,7 +2001,8 @@ void render() {
     SDL_SetRenderDrawColor(g.renderer, 0, 0, 0, 255);
     SDL_RenderClear(g.renderer);
     draw_game(top, bottom);
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g.renderer);
+    // During play nothing from the launcher UI is drawn over the game.
+    if (ui) ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g.renderer);
     if (g.capture_presented_request) capture_presented_screen();
     if (g.ui_capture_path && ++g.rendered_frames == 30u) {
         SDL_Surface *surface = SDL_RenderReadPixels(g.renderer, nullptr);
