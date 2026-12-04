@@ -1,0 +1,59 @@
+#ifndef CIVILIZATION_SETTINGS_LINUX_H
+#define CIVILIZATION_SETTINGS_LINUX_H
+
+#include <stdint.h>
+
+#include "civilization_paths_linux.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CIV_LINUX_BINDING_COUNT 12
+#define CIV_LINUX_INPUT_SOURCE_KEYBOARD 0
+#define CIV_LINUX_INPUT_SOURCE_GAMEPAD 1
+#define CIV_LINUX_SNAPSHOT_SLOTS 5
+#define CIV_LINUX_AUDIO_MAX_EXTRA_LATENCY_MS 40
+#define CIV_LINUX_AUDIO_DEVICE_CAPACITY 256u
+
+/* Binding order matches the Windows launcher:
+   Up, Down, Left, Right, B, A, Y, X, L, R, Start, Select. */
+typedef struct CivLinuxSettings {
+    int integer_scale;          /* 0 = fit, 1..4 = preferred integer scale */
+    int pause_on_focus_loss;
+    int auto_run_on_load;
+    int fullscreen_on_play;
+    int show_fps_counter;
+    int ntsc_frame_lock;
+    int widescreen;
+    int snapshot_slot;          /* 1..5 */
+    int input_source;
+    int welcome_shown;
+    int key_bindings[CIV_LINUX_BINDING_COUNT];     /* SDL_Scancode values */
+    int gamepad_bindings[CIV_LINUX_BINDING_COUNT]; /* CivGamepadControl */
+    int audio_enabled;
+    int audio_volume_percent;
+    int audio_extra_latency_ms;
+    char audio_device[CIV_LINUX_AUDIO_DEVICE_CAPACITY]; /* "" = default */
+    char rom_path[CIV_LINUX_PATH_CAPACITY];
+} CivLinuxSettings;
+
+void civ_linux_settings_defaults(CivLinuxSettings *settings);
+/* Replace only the keyboard bindings with the "classic" Z/X layout. */
+void civ_linux_settings_classic_keys(CivLinuxSettings *settings);
+/* Loads settings over defaults; returns 1 when the file existed. */
+int civ_linux_settings_load(CivLinuxSettings *settings, const char *path);
+int civ_linux_settings_save(const CivLinuxSettings *settings, const char *path);
+
+uint16_t civ_linux_binding_mask(int action);
+const char *civ_linux_binding_action_name(int action);
+uint16_t civ_linux_settings_key_input(const CivLinuxSettings *settings, int scancode);
+/* Keys owned by launcher shortcuts (Escape, F1-F12, 1, 2). */
+int civ_linux_key_is_reserved(int scancode);
+int civ_linux_key_bindings_valid(const int bindings[CIV_LINUX_BINDING_COUNT]);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
