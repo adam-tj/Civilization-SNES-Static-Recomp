@@ -251,7 +251,9 @@ static void sanitize(CivLinuxSettings *s) {
     CivLinuxSettings defaults;
     int index;
     civ_linux_settings_defaults(&defaults);
-    if (s->integer_scale < 0 || s->integer_scale > 4) s->integer_scale = 0;
+    if (s->integer_scale < CIV_LINUX_INTEGER_SCALE_LARGEST ||
+        s->integer_scale > CIV_LINUX_INTEGER_SCALE_MAX)
+        s->integer_scale = CIV_LINUX_INTEGER_SCALE_FIT;
     if (s->display_backend < 0 || s->display_backend >= CIV_LINUX_BACKEND_COUNT)
         s->display_backend = CIV_LINUX_BACKEND_AUTO;
     if (!speed_allowed(s->game_speed_percent, civ_linux_game_speeds,
@@ -415,4 +417,16 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
             civ_linux_write_file_atomic(path, buffer.data, buffer.length);
     free(buffer.data);
     return saved;
+}
+
+int civ_linux_integer_scale_fit(int requested, int area_width, int area_height,
+                                int frame_width, int frame_height) {
+    int scale;
+    if (frame_width <= 0 || frame_height <= 0 || area_width <= 0 || area_height <= 0)
+        return 0;
+    if (requested == CIV_LINUX_INTEGER_SCALE_FIT) return 0;
+    scale = area_width / frame_width;
+    if (area_height / frame_height < scale) scale = area_height / frame_height;
+    if (requested >= 1 && requested < scale) scale = requested;
+    return scale;
 }

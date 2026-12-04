@@ -37,10 +37,16 @@ enum {
     CIV_LINUX_BACKEND_COUNT
 };
 
+/* Picture scaling: fit the window at 4:3, the largest whole multiple of the
+   frame that fits (square pixels), or a fixed whole multiple 1..MAX. */
+#define CIV_LINUX_INTEGER_SCALE_FIT 0
+#define CIV_LINUX_INTEGER_SCALE_LARGEST (-1)
+#define CIV_LINUX_INTEGER_SCALE_MAX 10
+
 /* Binding order matches the Windows launcher:
    Up, Down, Left, Right, B, A, Y, X, L, R, Start, Select. */
 typedef struct CivLinuxSettings {
-    int integer_scale;          /* 0 = fit, 1..4 = preferred integer scale */
+    int integer_scale;          /* CIV_LINUX_INTEGER_SCALE_*, or 1..MAX = whole scale */
     int pause_on_focus_loss;
     int auto_run_on_load;
     int skip_intro;             /* fast-forward the KOEI logo and press Start */
@@ -87,6 +93,13 @@ int civ_linux_key_is_reserved(int scancode);
 extern const int civ_linux_game_speeds[CIV_LINUX_GAME_SPEED_COUNT];
 extern const int civ_linux_fast_forward_speeds[CIV_LINUX_FAST_FORWARD_COUNT];
 int civ_linux_key_bindings_valid(const int bindings[CIV_LINUX_BINDING_COUNT]);
+
+/* Whole-number scale for a frame_width x frame_height frame in an area of
+   area_width x area_height pixels: `requested` (1..MAX, or
+   CIV_LINUX_INTEGER_SCALE_LARGEST for no limit) reduced until it fits.
+   Returns 0 when not even 1x fits or scaling is not by whole numbers. */
+int civ_linux_integer_scale_fit(int requested, int area_width, int area_height,
+                                int frame_width, int frame_height);
 
 #ifdef __cplusplus
 }

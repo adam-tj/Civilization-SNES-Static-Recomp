@@ -27,6 +27,7 @@ extern "C" {
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <cmath>
 #include <cctype>
 #include <cstdarg>
 #include <cstdint>
@@ -293,6 +294,41 @@ void update_window_title() {
     SDL_SetWindowTitle(g.window, title.c_str());
 }
 
+// In a whole-number scale mode, sizes the (windowed) window to the picture
+// exactly: 256 x 224 times the scale, or 398 wide when the widescreen map is
+// on. "Largest" takes the biggest scale whose window fits on the display.
+void fit_window_to_scale() {
+    if (!g.window || g.fullscreen_active ||
+        g.settings.integer_scale == CIV_LINUX_INTEGER_SCALE_FIT) return;
+    int window_w = 0, window_h = 0, pixel_w = 0, pixel_h = 0;
+    SDL_GetWindowSize(g.window, &window_w, &window_h);
+    SDL_GetWindowSizeInPixels(g.window, &pixel_w, &pixel_h);
+    float density = window_w > 0 && pixel_w > 0
+                        ? static_cast<float>(pixel_w) / static_cast<float>(window_w)
+                        : SDL_GetWindowPixelDensity(g.window);
+    if (density <= 0.0f) density = 1.0f;
+    const int frame_w = static_cast<int>(g.settings.widescreen
+                                             ? CIVILIZATION_RECOMP_WIDESCREEN_WIDTH
+                                             : CIVILIZATION_RECOMP_FRAME_WIDTH);
+    const int frame_h = static_cast<int>(CIVILIZATION_RECOMP_FRAME_HEIGHT);
+    // Usable display area in pixels, less room for the title bar and borders.
+    int max_w = frame_w * CIV_LINUX_INTEGER_SCALE_MAX;
+    int max_h = frame_h * CIV_LINUX_INTEGER_SCALE_MAX;
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(g.window), &usable) &&
+        usable.w > 0 && usable.h > 0) {
+        max_w = static_cast<int>(static_cast<float>(usable.w - 16) * density);
+        max_h = static_cast<int>(static_cast<float>(usable.h - 48) * density);
+    }
+    int scale = civ_linux_integer_scale_fit(g.settings.integer_scale, max_w, max_h,
+                                            frame_w, frame_h);
+    if (scale < 1) scale = 1;
+    if (SDL_GetWindowFlags(g.window) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(g.window);
+    SDL_SetWindowSize(g.window,
+                      static_cast<int>(std::ceil(static_cast<float>(frame_w * scale) / density)),
+                      static_cast<int>(std::ceil(static_cast<float>(frame_h * scale) / density)));
+}
+
 void apply_presentation(bool playing) {
     // Full screen stays on while paused (menus are drawn over the game);
     // only the launcher with no game loaded is always windowed.
@@ -300,6 +336,7 @@ void apply_presentation(bool playing) {
     if (fullscreen != g.fullscreen_active) {
         SDL_SetWindowFullscreen(g.window, fullscreen);
         g.fullscreen_active = fullscreen;
+        if (!fullscreen) fit_window_to_scale();
     }
     ImGuiIO &io = ImGui::GetIO();
     if (playing) {
@@ -968,6 +1005,7 @@ void set_widescreen(bool enabled) {
     }
     save_settings();
     g.frame_dirty = true;
+    fit_window_to_scale();
     set_status(g.settings.widescreen
                    ? "Widescreen map view enabled; menus remain at native width."
                    : "Widescreen disabled; authentic 256-pixel presentation restored.");
@@ -1359,9 +1397,22 @@ void draw_failure_dialog() {
 void draw_settings_dialog() {
     bool open = true;
     begin_centered_window("Settings", 420.0f, &open);
-    static const char *scales[] = {"Fit to window", "1x", "2x", "3x", "4x"};
-    if (g.dialog_appearing) ImGui::SetKeyboardFocusHere();
-    ImGui::Combo("Integer scale", &g.edit.integer_scale, scales, 5);
+    {
+        // Entries: Fit, Largest, then 1x..MAX (index = scale + 1).
+        static const char *scales[CIV_LINUX_INTEGER_SCALE_MAX + 2] = {
+            "Fit to window (4:3)", "Largest whole scale (8:7)",
+            "1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x", "9x", "10x"};
+        int index = g.edit.integer_scale == CIV_LINUX_INTEGER_SCALE_LARGEST ? 1
+                    : g.edit.integer_scale >= 1 ? g.edit.integer_scale + 1 : 0;
+        if (g.dialog_appearing) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Combo("Integer scale", &index, scales, CIV_LINUX_INTEGER_SCALE_MAX + 2))
+            g.edit.integer_scale = index == 0 ? CIV_LINUX_INTEGER_SCALE_FIT
+                                   : index == 1 ? CIV_LINUX_INTEGER_SCALE_LARGEST
+                                                : index - 1;
+        ImGui::SetItemTooltip("Whole-number scales use square pixels (8:7) and resize the\n"
+                              "window to fit. A scale too big for the screen is reduced.\n"
+                              "In full screen the widescreen map still fills the screen.");
+    }
     bool value;
     value = g.edit.widescreen != 0;
     if (ImGui::Checkbox("Widescreen map view (398x224)", &value)) g.edit.widescreen = value;
@@ -1416,6 +1467,7 @@ void draw_settings_dialog() {
     if (dialog_button("Apply")) {
         int widescreen = g.edit.widescreen;
         const bool backend_changed = g.settings.display_backend != g.edit.display_backend;
+        const bool scale_changed = g.settings.integer_scale != g.edit.integer_scale;
         g.settings.display_backend = g.edit.display_backend;
         g.settings.integer_scale = g.edit.integer_scale;
         g.settings.fullscreen_on_play = g.edit.fullscreen_on_play;
@@ -1429,8 +1481,12 @@ void draw_settings_dialog() {
         g.settings.auto_run_on_load = g.edit.auto_run_on_load;
         g.settings.skip_intro = g.edit.skip_intro;
         save_settings();
-        if (widescreen != g.settings.widescreen) set_widescreen(widescreen != 0);
-        else set_status("Settings changed and saved.");
+        if (widescreen != g.settings.widescreen) {
+            set_widescreen(widescreen != 0);  // also refits the window
+        } else {
+            if (scale_changed) fit_window_to_scale();
+            set_status("Settings changed and saved.");
+        }
         if (backend_changed)
             set_status("Settings saved. The display backend changes after restarting the launcher.");
         open = false;
@@ -2002,40 +2058,58 @@ void draw_game(float top, float bottom) {
     }
     int window_w = 0;
     int window_h = 0;
+    int pixel_w = 0;
+    int pixel_h = 0;
     SDL_GetWindowSize(g.window, &window_w, &window_h);
+    SDL_GetWindowSizeInPixels(g.window, &pixel_w, &pixel_h);
+    if (window_w <= 0 || window_h <= 0 || pixel_w <= 0 || pixel_h <= 0) return;
     const float fw = static_cast<float>(frame_width);
     const float fh = static_cast<float>(CIVILIZATION_RECOMP_FRAME_HEIGHT);
-    const float avail_w = static_cast<float>(window_w);
-    const float avail_h = static_cast<float>(window_h) - top - bottom;
-    if (avail_w <= 0.0f || avail_h <= 0.0f) return;
     const bool widescreen = frame_width == CIVILIZATION_RECOMP_WIDESCREEN_WIDTH;
-    // 256-wide frames are shown at 4:3; the 398-wide map uses square pixels.
-    const float aspect = widescreen ? fw / fh : 4.0f / 3.0f;
-    float draw_w = avail_w;
-    float draw_h = draw_w / aspect;
-    bool integer = false;
-    if (g.settings.integer_scale >= 1 && !(g.fullscreen_active && widescreen)) {
-        int scale = g.settings.integer_scale;
-        while (scale > 1 && (fw * scale > avail_w || fh * scale > avail_h)) --scale;
-        if (fw * scale <= avail_w && fh * scale <= avail_h) {
-            draw_w = fw * scale;
-            draw_h = fh * scale;
-            integer = true;
+    SDL_FRect source{0.0f, 0.0f, fw, fh};
+    SDL_FRect target{};
+
+    // Whole-number scale (square pixels, 8:7 for the 256-wide picture),
+    // worked out in real pixels so it stays exact with display scaling. It
+    // uses the whole window, so the menu and status bars shown while paused
+    // overlap the picture instead of shrinking it. In full screen the
+    // 398-wide map (exactly 16:9) fills the screen instead.
+    int scale = 0;
+    if (!(g.fullscreen_active && widescreen))
+        scale = civ_linux_integer_scale_fit(g.settings.integer_scale, pixel_w, pixel_h,
+                                            static_cast<int>(frame_width),
+                                            static_cast<int>(CIVILIZATION_RECOMP_FRAME_HEIGHT));
+    if (scale >= 1) {
+        const float to_logical_x = static_cast<float>(window_w) / static_cast<float>(pixel_w);
+        const float to_logical_y = static_cast<float>(window_h) / static_cast<float>(pixel_h);
+        const int draw_w = static_cast<int>(frame_width) * scale;
+        const int draw_h = static_cast<int>(CIVILIZATION_RECOMP_FRAME_HEIGHT) * scale;
+        target = SDL_FRect{static_cast<float>((pixel_w - draw_w) / 2) * to_logical_x,
+                           static_cast<float>((pixel_h - draw_h) / 2) * to_logical_y,
+                           static_cast<float>(draw_w) * to_logical_x,
+                           static_cast<float>(draw_h) * to_logical_y};
+    } else {
+        // Fit between the bars: 256-wide frames at 4:3, the 398-wide map
+        // with square pixels.
+        const float avail_w = static_cast<float>(window_w);
+        const float avail_h = static_cast<float>(window_h) - top - bottom;
+        if (avail_h <= 0.0f) return;
+        const float aspect = widescreen ? fw / fh : 4.0f / 3.0f;
+        float draw_w = avail_w;
+        float draw_h = draw_w / aspect;
+        if (draw_h > avail_h) {
+            draw_h = avail_h;
+            draw_w = draw_h * aspect;
         }
-    }
-    if (!integer && draw_h > avail_h) {
-        draw_h = avail_h;
-        draw_w = draw_h * aspect;
+        target = SDL_FRect{(avail_w - draw_w) * 0.5f, top + (avail_h - draw_h) * 0.5f,
+                           draw_w, draw_h};
     }
 #if SDL_VERSION_ATLEAST(3, 4, 0)
-    SDL_SetTextureScaleMode(g.texture, integer ? SDL_SCALEMODE_NEAREST
-                                               : SDL_SCALEMODE_PIXELART);
+    SDL_SetTextureScaleMode(g.texture, scale >= 1 ? SDL_SCALEMODE_NEAREST
+                                                  : SDL_SCALEMODE_PIXELART);
 #else
     SDL_SetTextureScaleMode(g.texture, SDL_SCALEMODE_NEAREST);
 #endif
-    SDL_FRect source{0.0f, 0.0f, fw, fh};
-    SDL_FRect target{(avail_w - draw_w) * 0.5f, top + (avail_h - draw_h) * 0.5f,
-                     draw_w, draw_h};
     SDL_RenderTexture(g.renderer, g.texture, &source, &target);
 }
 
@@ -2307,7 +2381,10 @@ int main(int argc, char **argv) {
         SDL_Quit();
         return 1;
     }
-    SDL_SetWindowMinimumSize(g.window, 512, 448);
+    // Small enough for the 1x whole-number scale.
+    SDL_SetWindowMinimumSize(g.window, static_cast<int>(CIVILIZATION_RECOMP_FRAME_WIDTH),
+                             static_cast<int>(CIVILIZATION_RECOMP_FRAME_HEIGHT));
+    fit_window_to_scale();
     g.renderer = SDL_CreateRenderer(g.window, nullptr);
     if (!g.renderer) {
         fatal(format("Unable to create the renderer: %s", SDL_GetError()).c_str());
