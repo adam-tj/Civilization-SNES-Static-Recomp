@@ -98,6 +98,13 @@ locations because the program itself may be read-only (Nix store):
 Set `CIVILIZATION_SNES_RECOMP_HOME=/some/dir` to keep all of them in one
 directory instead.
 
+Display backend (Settings, F4; applies after a restart): **Auto** uses X11
+through XWayland on a GNOME Wayland session, because GNOME leaves faint
+outlines of the native-Wayland window's client-side decorations on screen
+after full-screen changes; elsewhere SDL picks (usually native Wayland).
+**Wayland** and **X11** force one or the other. `SDL_VIDEO_DRIVER` in the
+environment overrides the setting.
+
 Game speed (Settings, F4): 100% is the real console rate (60.0988 Hz);
 150%, 200% and 300% run the whole game 1.5x, 2x or 3x faster (90, 120 or
 180 frames per second). The game's logic, animations and music are all

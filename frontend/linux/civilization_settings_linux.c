@@ -192,6 +192,11 @@ static void apply_value(CivLinuxSettings *s, const char *section,
         else if (strcmp(key, "WelcomeShown") == 0) parse_bool(value, &s->welcome_shown);
     } else if (strcmp(section, "Display") == 0) {
         if (strcmp(key, "Widescreen") == 0) parse_bool(value, &s->widescreen);
+        else if (strcmp(key, "Backend") == 0) {
+            if (strcmp(value, "auto") == 0) s->display_backend = CIV_LINUX_BACKEND_AUTO;
+            else if (strcmp(value, "wayland") == 0) s->display_backend = CIV_LINUX_BACKEND_WAYLAND;
+            else if (strcmp(value, "x11") == 0) s->display_backend = CIV_LINUX_BACKEND_X11;
+        }
     } else if (strcmp(section, "Input") == 0) {
         if (strcmp(key, "Source") == 0) {
             int source;
@@ -245,6 +250,8 @@ static void sanitize(CivLinuxSettings *s) {
     int index;
     civ_linux_settings_defaults(&defaults);
     if (s->integer_scale < 0 || s->integer_scale > 4) s->integer_scale = 0;
+    if (s->display_backend < 0 || s->display_backend >= CIV_LINUX_BACKEND_COUNT)
+        s->display_backend = CIV_LINUX_BACKEND_AUTO;
     if (!speed_allowed(s->game_speed_percent, civ_linux_game_speeds,
                        CIV_LINUX_GAME_SPEED_COUNT))
         s->game_speed_percent = defaults.game_speed_percent;
@@ -376,6 +383,10 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
     append(&buffer, "WelcomeShown=%d\n", s->welcome_shown);
     append(&buffer, "\n[Display]\n");
     append(&buffer, "Widescreen=%d\n", s->widescreen);
+    append(&buffer, "Backend=%s\n",
+           s->display_backend == CIV_LINUX_BACKEND_WAYLAND ? "wayland"
+           : s->display_backend == CIV_LINUX_BACKEND_X11   ? "x11"
+                                                           : "auto");
     append(&buffer, "\n[Input]\n");
     append(&buffer, "Source=%d\n", s->input_source);
     for (index = 0; index < CIV_LINUX_BINDING_COUNT; ++index)

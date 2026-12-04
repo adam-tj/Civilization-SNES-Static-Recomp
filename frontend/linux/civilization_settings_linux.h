@@ -29,6 +29,14 @@ enum {
 };
 #define CIV_LINUX_PAD_CHORD_SIZE 2
 
+/* Video backend; applied at startup (needs a launcher restart). */
+enum {
+    CIV_LINUX_BACKEND_AUTO = 0,  /* X11 (XWayland) on GNOME Wayland, else SDL's choice */
+    CIV_LINUX_BACKEND_WAYLAND,
+    CIV_LINUX_BACKEND_X11,
+    CIV_LINUX_BACKEND_COUNT
+};
+
 /* Binding order matches the Windows launcher:
    Up, Down, Left, Right, B, A, Y, X, L, R, Start, Select. */
 typedef struct CivLinuxSettings {
@@ -41,6 +49,7 @@ typedef struct CivLinuxSettings {
     int game_speed_percent;     /* 100, 150, 200 or 300 (60/90/120/180 Hz) */
     int fast_forward_percent;   /* speed while Tab is held: 200..800 */
     int widescreen;
+    int display_backend;        /* CIV_LINUX_BACKEND_* */
     int snapshot_slot;          /* 1..5 */
     int input_source;
     int welcome_shown;

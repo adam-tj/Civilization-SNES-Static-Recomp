@@ -61,6 +61,7 @@ int main(int argc, char **argv) {
     original.game_speed_percent = 200;
     original.fast_forward_percent = 800;
     original.widescreen = 0;
+    original.display_backend = CIV_LINUX_BACKEND_X11;
     original.snapshot_slot = 4;
     original.input_source = CIV_LINUX_INPUT_SOURCE_GAMEPAD;
     original.welcome_shown = 1;
@@ -95,6 +96,7 @@ int main(int argc, char **argv) {
     CHECK(write_text(path,
         "[General]\nIntegerScale=9\nSnapshotSlot=0\n"
         "GameSpeedPercent=175\nFastForwardPercent=100\n"
+        "[Display]\nBackend=bogus\n"
         "[Input]\nKey0=Escape\nKey1=Down\nGamepadAction3=99\n"
         "PadMenu=99\nPadQuickLoad=0+7\nPadFastForward=junk\n"
         "[Audio]\nVolumePercent=400\nExtraLatencyMs=-5\n"));
@@ -104,6 +106,7 @@ int main(int argc, char **argv) {
     CHECK(loaded.snapshot_slot == 1);
     CHECK(loaded.game_speed_percent == 100);
     CHECK(loaded.fast_forward_percent == 400);
+    CHECK(loaded.display_backend == CIV_LINUX_BACKEND_AUTO);
     CHECK(loaded.audio_volume_percent == 100);
     CHECK(loaded.audio_extra_latency_ms == 0);
     CHECK(memcmp(loaded.key_bindings, original.key_bindings, sizeof(loaded.key_bindings)) == 0);

@@ -26,6 +26,7 @@ extern "C" {
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <cctype>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -1332,6 +1333,17 @@ void draw_settings_dialog() {
             g.edit.fast_forward_percent = civ_linux_fast_forward_speeds[index];
         ImGui::SetItemTooltip("Speed while Tab is held. Sound is muted while fast-forwarding.");
     }
+    {
+        static const char *backend_labels[CIV_LINUX_BACKEND_COUNT] = {
+            "Auto (X11 on GNOME, otherwise native)", "Wayland (native)",
+            "X11 / XWayland"};
+        ImGui::Combo("Display backend", &g.edit.display_backend, backend_labels,
+                     CIV_LINUX_BACKEND_COUNT);
+        const char *driver = SDL_GetCurrentVideoDriver();
+        ImGui::SetItemTooltip("Takes effect after restarting the launcher.\n"
+                              "Currently using: %s%s", driver ? driver : "unknown",
+                              std::getenv("SDL_VIDEO_DRIVER") ? " (set by SDL_VIDEO_DRIVER)" : "");
+    }
     value = g.edit.ntsc_frame_lock != 0;
     if (ImGui::Checkbox("Lock to exact NTSC frame rate (60.0988 Hz x speed)", &value)) g.edit.ntsc_frame_lock = value;
     value = g.edit.show_fps_counter != 0;
@@ -1343,6 +1355,8 @@ void draw_settings_dialog() {
     ImGui::Spacing();
     if (dialog_button("Apply")) {
         int widescreen = g.edit.widescreen;
+        const bool backend_changed = g.settings.display_backend != g.edit.display_backend;
+        g.settings.display_backend = g.edit.display_backend;
         g.settings.integer_scale = g.edit.integer_scale;
         g.settings.fullscreen_on_play = g.edit.fullscreen_on_play;
         apply_presentation(g.game && !g.paused);
@@ -1356,6 +1370,8 @@ void draw_settings_dialog() {
         save_settings();
         if (widescreen != g.settings.widescreen) set_widescreen(widescreen != 0);
         else set_status("Settings changed and saved.");
+        if (backend_changed)
+            set_status("Settings saved. The display backend changes after restarting the launcher.");
         open = false;
     }
     ImGui::SameLine();
@@ -2107,6 +2123,37 @@ void fatal(const char *message) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppTitle, message, g.window);
 }
 
+bool running_on_gnome_wayland() {
+    const char *desktop = std::getenv("XDG_CURRENT_DESKTOP");
+    const char *wayland = std::getenv("WAYLAND_DISPLAY");
+    const char *x11 = std::getenv("DISPLAY");
+    if (!desktop || !wayland || !wayland[0] || !x11 || !x11[0]) return false;
+    std::string lower(desktop);
+    for (char &c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower.find("gnome") != std::string::npos;
+}
+
+// Display backend.  An explicit SDL_VIDEO_DRIVER always wins.  Auto uses X11
+// (XWayland) on GNOME's Wayland session, where the native Wayland path's
+// client-side decorations leave unrepainted outlines behind after full-screen
+// changes; elsewhere SDL chooses.  Each choice keeps the other as a fallback.
+void apply_display_backend_hint() {
+    const char *forced = std::getenv("SDL_VIDEO_DRIVER");
+    if (forced && forced[0]) return;
+    switch (g.settings.display_backend) {
+        case CIV_LINUX_BACKEND_WAYLAND:
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+            break;
+        case CIV_LINUX_BACKEND_X11:
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+            break;
+        default:
+            if (running_on_gnome_wayland())
+                SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+            break;
+    }
+}
+
 void setup_imgui() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -2160,19 +2207,22 @@ int main(int argc, char **argv) {
     SDL_SetAppMetadata(kAppTitle, CIVILIZATION_RECOMP_VERSION,
                        "io.github.civilization_snes_recomp");
     SDL_SetHint(SDL_HINT_APP_ID, CIV_LINUX_APP_DIRECTORY);
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "SDL initialisation failed: %s\n", SDL_GetError());
-        return 1;
-    }
-
+    // Settings are read before SDL starts: the display backend must be
+    // chosen before the video subsystem initialises.
     char error[512] = {};
     if (!civ_linux_paths_init(&g.paths, error, sizeof(error))) {
         fatal(error);
-        SDL_Quit();
         return 1;
     }
     bool settings_existed = civ_linux_settings_load(&g.settings, g.paths.settings_path) != 0;
     if (!settings_existed) save_settings();
+    apply_display_backend_hint();
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+        std::fprintf(stderr, "SDL initialisation failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_Log("Video driver: %s", SDL_GetCurrentVideoDriver());
     set_pacing_speed(effective_speed_percent());
 
     // Window sized for a 4:3 game area plus menu and status bars.
