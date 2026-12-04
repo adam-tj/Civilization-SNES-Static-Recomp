@@ -64,7 +64,7 @@ the game is paused:
 | F4 / F5 / F6 | Settings / Controller bindings / Audio settings |
 | F7 | Run the selected ROM |
 | F8 | Capture the current game frame (full screen captures the screen) |
-| F11, Alt+Enter | Toggle full screen while playing |
+| F11, Alt+Enter | Toggle full screen (stays on while paused) |
 | Tab (hold) | Fast-forward (200-800%, sound muted) |
 
 Controller (defaults, rebindable under Controls → Launcher actions):

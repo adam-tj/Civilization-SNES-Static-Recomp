@@ -290,7 +290,9 @@ void update_window_title() {
 }
 
 void apply_presentation(bool playing) {
-    bool fullscreen = playing && g.settings.fullscreen_on_play;
+    // Full screen stays on while paused (menus are drawn over the game);
+    // only the launcher with no game loaded is always windowed.
+    bool fullscreen = g.settings.fullscreen_on_play && g.game != nullptr;
     if (fullscreen != g.fullscreen_active) {
         SDL_SetWindowFullscreen(g.window, fullscreen);
         g.fullscreen_active = fullscreen;
@@ -881,9 +883,10 @@ void capture_core_screenshot() {
         set_status("Load the ROM before capturing a frame.");
         return;
     }
-    if (g.fullscreen_active) {
+    if (g.fullscreen_active && !g.paused) {
         // Capture the full presented screen on the next render, matching the
-        // Windows launcher's full-screen behaviour.
+        // Windows launcher's full-screen behaviour.  While paused the menus
+        // are on screen, so the clean core frame is saved instead.
         g.capture_presented_request = true;
         return;
     }
@@ -954,8 +957,8 @@ void toggle_fullscreen_setting() {
     save_settings();
     apply_presentation(g.game && !g.paused);
     set_status(g.settings.fullscreen_on_play
-                   ? "Full screen will be used while playing."
-                   : "The game will play in a window.");
+                   ? "Full screen on (stays on while paused)."
+                   : "Windowed mode.");
 }
 
 // ---------------------------------------------------------------- input
@@ -1246,7 +1249,7 @@ std::string welcome_text() {
         "F6 - Audio settings\n"
         "F7 - Run the selected ROM\n"
         "F8 - Capture the current game frame\n"
-        "F11 or Alt+Enter - Toggle full screen while playing\n"
+        "F11 or Alt+Enter - Toggle full screen\n"
         "Tab (hold) - Fast-forward (speed and game speed are in Settings)\n"
         "Controller: Guide or Back+Start - pause/menu, hold right trigger -\n"
         "fast-forward, left trigger + Up/Down - save/load current snapshot.\n"
@@ -1300,7 +1303,7 @@ void draw_settings_dialog() {
     value = g.edit.widescreen != 0;
     if (ImGui::Checkbox("Widescreen map view (398x224)", &value)) g.edit.widescreen = value;
     value = g.edit.fullscreen_on_play != 0;
-    if (ImGui::Checkbox("Use full screen when playing", &value)) g.edit.fullscreen_on_play = value;
+    if (ImGui::Checkbox("Full screen", &value)) g.edit.fullscreen_on_play = value;
     {
         static const char *speed_labels[CIV_LINUX_GAME_SPEED_COUNT] = {
             "100% - normal (60 Hz)", "150% (90 Hz)", "200% (120 Hz)", "300% (180 Hz)"};
@@ -1336,6 +1339,7 @@ void draw_settings_dialog() {
         int widescreen = g.edit.widescreen;
         g.settings.integer_scale = g.edit.integer_scale;
         g.settings.fullscreen_on_play = g.edit.fullscreen_on_play;
+        apply_presentation(g.game && !g.paused);
         g.settings.ntsc_frame_lock = g.edit.ntsc_frame_lock;
         g.settings.game_speed_percent = g.edit.game_speed_percent;
         g.settings.fast_forward_percent = g.edit.fast_forward_percent;
@@ -1744,7 +1748,7 @@ float draw_main_menu() {
         if (ImGui::MenuItem("Audio Settings...", "F6", false, idle))
             open_dialog(Dialog::Audio, nullptr);
         ImGui::Separator();
-        if (ImGui::MenuItem("Use Full Screen When Playing", "F11",
+        if (ImGui::MenuItem("Full Screen", "F11",
                             g.settings.fullscreen_on_play != 0, !loading))
             toggle_fullscreen_setting();
         if (ImGui::MenuItem("Use Widescreen Map View", nullptr,
@@ -1793,8 +1797,8 @@ void draw_panel_common_buttons(const ImVec2 &size) {
     if (ImGui::Button("Settings...", size)) open_dialog(Dialog::Settings, nullptr);
     if (ImGui::Button("Controller bindings...", size)) open_dialog(Dialog::Controls, nullptr);
     if (ImGui::Button("Audio settings...", size)) open_dialog(Dialog::Audio, nullptr);
-    if (ImGui::Button(g.settings.fullscreen_on_play ? "Full screen when playing: On"
-                                                    : "Full screen when playing: Off",
+    if (ImGui::Button(g.settings.fullscreen_on_play ? "Full screen: On"
+                                                    : "Full screen: Off",
                       size))
         toggle_fullscreen_setting();
     if (ImGui::Button(g.settings.widescreen ? "Widescreen map: On" : "Widescreen map: Off",
