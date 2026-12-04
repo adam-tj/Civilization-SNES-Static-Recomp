@@ -367,6 +367,14 @@ if(DEFINED CIVILIZATION_TEST_ROM AND EXISTS "${CIVILIZATION_TEST_ROM}")
     add_test(NAME arch-authoritative-frame-hooks
         COMMAND civilization-arch-frame-hooks "${CIVILIZATION_TEST_ROM}")
 
+    add_executable(civilization-jump-open-bus-selftest tests/test_jump_open_bus.c)
+    target_include_directories(civilization-jump-open-bus-selftest PRIVATE
+        static-recomp/internal/include static-recomp/generated)
+    target_link_libraries(civilization-jump-open-bus-selftest PRIVATE civilization-static-recomp)
+    civ_apply_warnings(civilization-jump-open-bus-selftest)
+    add_test(NAME jump-list-open-bus
+        COMMAND civilization-jump-open-bus-selftest "${CIVILIZATION_TEST_ROM}")
+
     add_executable(civilization-arch-snapshot-transaction
         tests/test_arch_snapshot_transaction.c)
     target_include_directories(civilization-arch-snapshot-transaction PRIVATE
