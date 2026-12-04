@@ -26,11 +26,24 @@ static int drain_core_pcm(CivRecomp *core)
     return civ_audio_overflow_count(core)==0u;
 }
 
+/* Bounded, overlap-safe text copy.  Used instead of snprintf("%s") because
+   GCC 16's fortified snprintf reports a false "null destination" error
+   through the inlined NULL-guarded call sites below. */
+static void copy_text(char *destination,size_t capacity,const char *text)
+{
+    size_t n;
+    if(!destination||capacity==0u)return;
+    n=strlen(text);
+    if(n>=capacity)n=capacity-1u;
+    memmove(destination,text,n);
+    destination[n]='\0';
+}
+
 static void frontend_error(CivFrontend *f,char *error,size_t error_cap,const char *text)
 {
     if(!text)text="";
-    if(f&&text!=f->last_error)(void)snprintf(f->last_error,sizeof(f->last_error),"%s",text);
-    if(error&&error_cap)(void)snprintf(error,error_cap,"%s",text);
+    if(f&&text!=f->last_error)copy_text(f->last_error,sizeof(f->last_error),text);
+    if(error&&error_cap)copy_text(error,error_cap,text);
 }
 
 static int path_join(const char *left,const char *right,char *out,size_t capacity)

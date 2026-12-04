@@ -9,7 +9,8 @@
   },
   "status": "released",
   "targets": [
-    "Windows"
+    "Windows",
+    "Linux"
   ],
   "toolchain": "Unspecified",
   "approach": "Custom static recompilation developed with ChatGPT, following the author's Starter SNES instructions.",

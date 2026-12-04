@@ -92,6 +92,93 @@ if(WIN32 AND CIVILIZATION_BUILD_WINDOWS_LAUNCHER)
         VERBATIM)
 endif()
 
+# ---------------------------------------------------------------------------
+# Native Linux launcher: SDL3 window/audio/gamepad + Dear ImGui menus.
+# ---------------------------------------------------------------------------
+if(UNIX AND NOT APPLE)
+    set(_civ_linux_frontend_default ON)
+else()
+    set(_civ_linux_frontend_default OFF)
+endif()
+option(CIVILIZATION_BUILD_LINUX_FRONTEND
+    "Build the native Linux launcher (requires SDL3)" ${_civ_linux_frontend_default})
+set(CIVILIZATION_RECOMP_VERSION "1.3.0")
+
+if(CIVILIZATION_BUILD_LINUX_FRONTEND)
+    find_package(SDL3 3.2 CONFIG REQUIRED)
+
+    set(CIVILIZATION_IMGUI_SOURCE_DIR "$ENV{CIVILIZATION_IMGUI_SOURCE_DIR}" CACHE PATH
+        "Dear ImGui source tree (v1.92.5). Downloaded when empty.")
+    set(CIVILIZATION_UI_FONT "" CACHE FILEPATH
+        "Optional TTF font for the launcher UI (ImGui's built-in font when empty)")
+    if(NOT CIVILIZATION_IMGUI_SOURCE_DIR)
+        include(FetchContent)
+        FetchContent_Declare(civilization_imgui
+            URL "https://github.com/ocornut/imgui/archive/refs/tags/v1.92.5.zip"
+            URL_HASH "SHA256=999358dd8e78b65900bd49db57b88ae2105ac8d7018d6a52fb9b9ae67f122592"
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+        FetchContent_MakeAvailable(civilization_imgui)
+        FetchContent_GetProperties(civilization_imgui SOURCE_DIR CIVILIZATION_IMGUI_SOURCE_DIR)
+    endif()
+    if(NOT EXISTS "${CIVILIZATION_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
+        message(FATAL_ERROR
+            "CIVILIZATION_IMGUI_SOURCE_DIR (${CIVILIZATION_IMGUI_SOURCE_DIR}) is not a Dear ImGui tree with SDL3 backends")
+    endif()
+
+    add_library(civilization-imgui STATIC
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/imgui.cpp"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/imgui_demo.cpp"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/imgui_draw.cpp"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/imgui_tables.cpp"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/imgui_widgets.cpp"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
+    target_include_directories(civilization-imgui SYSTEM PUBLIC
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}"
+        "${CIVILIZATION_IMGUI_SOURCE_DIR}/backends")
+    target_link_libraries(civilization-imgui PUBLIC SDL3::SDL3)
+
+    add_executable(civilization-launcher-linux
+        frontend/linux/civilization_app_sdl.cpp
+        frontend/linux/civilization_audio_sdl.c
+        frontend/linux/civilization_gamepad_sdl.c
+        frontend/linux/civilization_paths_linux.c
+        frontend/linux/civilization_settings_linux.c
+        frontend/windows/civilization_app_core.c)
+    target_include_directories(civilization-launcher-linux PRIVATE
+        frontend/common
+        frontend/linux
+        frontend/windows
+        static-recomp/include)
+    target_compile_definitions(civilization-launcher-linux PRIVATE
+        CIVILIZATION_RECOMP_VERSION="${CIVILIZATION_RECOMP_VERSION}"
+        CIVILIZATION_UI_FONT="${CIVILIZATION_UI_FONT}")
+    target_link_libraries(civilization-launcher-linux PRIVATE
+        civilization-frontend-common civilization-imgui SDL3::SDL3)
+    set_target_properties(civilization-launcher-linux PROPERTIES
+        OUTPUT_NAME "civilization-snes-recomp")
+    civ_apply_warnings(civilization-launcher-linux)
+    add_custom_command(TARGET civilization-launcher-linux POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gamecontrollerdb.txt"
+            "$<TARGET_FILE_DIR:civilization-launcher-linux>/gamecontrollerdb.txt"
+        VERBATIM)
+
+    include(GNUInstallDirs)
+    install(TARGETS civilization-launcher-linux civilization-headless
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES third_party/gamecontrollerdb.txt
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/civilization-snes-recomp")
+    install(FILES frontend/linux/civilization-snes-recomp.desktop
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    install(FILES
+            README.md
+            ROM-REQUIREMENTS.txt
+            THIRD-PARTY-NOTICES.txt
+            third_party/SDL_GameControllerDB-LICENSE.txt
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -103,6 +190,30 @@ add_test(NAME arch-v36-source-generated-provenance
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/testing/verify_v36_provenance.py"
             --project "${CMAKE_CURRENT_SOURCE_DIR}")
+
+if(CIVILIZATION_BUILD_LINUX_FRONTEND)
+    add_executable(civilization-linux-settings-selftest
+        tests/test_linux_settings.c
+        frontend/linux/civilization_settings_linux.c
+        frontend/linux/civilization_paths_linux.c
+        frontend/linux/civilization_gamepad_sdl.c)
+    target_include_directories(civilization-linux-settings-selftest PRIVATE
+        frontend/linux frontend/windows)
+    target_link_libraries(civilization-linux-settings-selftest PRIVATE SDL3::SDL3)
+    civ_apply_warnings(civilization-linux-settings-selftest)
+    add_test(NAME linux-settings-round-trip
+        COMMAND civilization-linux-settings-selftest
+                "${CMAKE_CURRENT_BINARY_DIR}/linux-settings-selftest")
+
+    # Starts the real launcher headlessly (SDL offscreen video, dummy audio),
+    # opens the Controls dialog, renders 30 frames and saves the last one.
+    add_test(NAME linux-launcher-ui-smoke
+        COMMAND civilization-launcher-linux)
+    set_tests_properties(linux-launcher-ui-smoke PROPERTIES
+        TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "Saved UI capture"
+        ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy;CIVILIZATION_SNES_RECOMP_HOME=${CMAKE_CURRENT_BINARY_DIR}/linux-launcher-smoke-home;CIVILIZATION_SNES_RECOMP_UI_CAPTURE=${CMAKE_CURRENT_BINARY_DIR}/linux-launcher-smoke.bmp;CIVILIZATION_SNES_RECOMP_UI_CAPTURE_DIALOG=controls")
+endif()
 
 add_executable(civilization-v35-input-latch-selftest
     tests/test_v35_input_latch.c

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Civilization (SNES)
+GenericName=Turn-based strategy
+Comment=Static recompilation of Civilization for the Super Nintendo (bring your own ROM)
+Exec=civilization-snes-recomp %f
+Icon=applications-games
+Terminal=false
+Categories=Game;StrategyGame;
+MimeType=application/vnd.nintendo.snes.rom;application/x-snes-rom;
+StartupWMClass=civilization-snes-recomp

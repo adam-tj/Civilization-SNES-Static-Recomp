@@ -1,7 +1,7 @@
 # Civilization (SNES) Static Recomp 1.3.0
 
-Native Windows static recompilation frontend and game-specific core for
-Civilization on the Super Nintendo Entertainment System.
+Native Windows and Linux static recompilation frontends and game-specific core
+for Civilization on the Super Nintendo Entertainment System.
 
 The original game ROM is not included. Use an externally supplied, legally
 obtained unheadered USA `.sfc` ROM matching `ROM-REQUIREMENTS.txt`.
@@ -35,6 +35,8 @@ The complete runtime includes:
 - Exact-ROM SHA-256 validation and fail-closed runtime checks.
 - A native Windows launcher with accessible standard controls, keyboard
   operation and statically linked host libraries.
+- A native Linux launcher (SDL3 + Dear ImGui, Wayland and X11) with the same
+  commands and shortcuts, packaged as a Nix flake.
 
 "Fully static" does not mean that gameplay, graphics or sound are prerecorded.
 The game continues to respond live to player input and evolving machine state.
@@ -44,6 +46,30 @@ or fallback execution engine is used in the production application.
 Development tests may use Python scripts or reference-emulator comparisons to
 verify results. Those tools are not included in, or used by, the production
 runtime.
+
+## Running and building on Linux
+
+With Nix (NixOS or any distribution with flakes enabled):
+
+```text
+nix run . -- /path/to/Civilization-USA.sfc
+nix build        # result/bin/civilization-snes-recomp
+nix develop      # CMake/Ninja/SDL3/ImGui development shell
+```
+
+Elsewhere, install CMake 3.20+, a C11/C++17 compiler and SDL 3.2+ development
+files, then:
+
+```text
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/civilization-snes-recomp /path/to/Civilization-USA.sfc
+```
+
+Settings go to `~/.config/civilization-snes-recomp/` and the Rom folder,
+battery saves, snapshots and screenshots to
+`~/.local/share/civilization-snes-recomp/`. See `docs/BUILD-LINUX.md` for
+shortcuts, paths and the test gate.
 
 ## Building on Windows
 
