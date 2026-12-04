@@ -43,6 +43,8 @@ int main(int argc, char **argv) {
     CHECK(original.ntsc_frame_lock == 1);
     CHECK(original.widescreen == 1);
     CHECK(original.snapshot_slot == 1);
+    CHECK(original.game_speed_percent == 100);
+    CHECK(original.fast_forward_percent == 400);
     CHECK(original.key_bindings[4] == SDL_SCANCODE_D);
     CHECK(civ_linux_key_bindings_valid(original.key_bindings));
     CHECK(civ_linux_settings_key_input(&original, SDL_SCANCODE_UP) == CIVILIZATION_INPUT_UP);
@@ -56,6 +58,8 @@ int main(int argc, char **argv) {
     original.fullscreen_on_play = 1;
     original.show_fps_counter = 1;
     original.ntsc_frame_lock = 0;
+    original.game_speed_percent = 200;
+    original.fast_forward_percent = 800;
     original.widescreen = 0;
     original.snapshot_slot = 4;
     original.input_source = CIV_LINUX_INPUT_SOURCE_GAMEPAD;
@@ -85,12 +89,15 @@ int main(int argc, char **argv) {
     CHECK(civ_linux_path_join(path, sizeof(path), argv[1], "bad.ini"));
     CHECK(write_text(path,
         "[General]\nIntegerScale=9\nSnapshotSlot=0\n"
+        "GameSpeedPercent=175\nFastForwardPercent=100\n"
         "[Input]\nKey0=Escape\nKey1=Down\nGamepadAction3=99\n"
         "[Audio]\nVolumePercent=400\nExtraLatencyMs=-5\n"));
     CHECK(civ_linux_settings_load(&loaded, path) == 1);
     civ_linux_settings_defaults(&original);
     CHECK(loaded.integer_scale == 0);
     CHECK(loaded.snapshot_slot == 1);
+    CHECK(loaded.game_speed_percent == 100);
+    CHECK(loaded.fast_forward_percent == 400);
     CHECK(loaded.audio_volume_percent == 100);
     CHECK(loaded.audio_extra_latency_ms == 0);
     CHECK(memcmp(loaded.key_bindings, original.key_bindings, sizeof(loaded.key_bindings)) == 0);
@@ -104,6 +111,7 @@ int main(int argc, char **argv) {
     CHECK(!civ_linux_key_bindings_valid(original.key_bindings));
     CHECK(civ_linux_key_is_reserved(SDL_SCANCODE_1));
     CHECK(civ_linux_key_is_reserved(SDL_SCANCODE_ESCAPE));
+    CHECK(civ_linux_key_is_reserved(SDL_SCANCODE_TAB));
     CHECK(!civ_linux_key_is_reserved(SDL_SCANCODE_Z));
 
     if (failures) return 1;

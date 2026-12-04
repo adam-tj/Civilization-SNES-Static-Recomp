@@ -37,6 +37,8 @@ typedef struct CivSdlAudio {
     double average_queued;
     double integral;
     double ratio;
+    double speed;     /* game speed multiplier; playback runs this much faster */
+    int muted;        /* fast-forward: PCM is discarded, device paused */
     uint64_t underruns;
     uint64_t stale_clears;
 } CivSdlAudio;
@@ -51,6 +53,11 @@ void civ_sdl_audio_set_volume(CivSdlAudio *audio, int volume_percent);
 void civ_sdl_audio_pause(CivSdlAudio *audio);
 void civ_sdl_audio_resume(CivSdlAudio *audio);
 void civ_sdl_audio_clear(CivSdlAudio *audio);
+/* Game speed (1.0 = NTSC).  The console produces speed x 32,040 samples per
+   real second, so playback is sped up by the same factor (higher pitch). */
+void civ_sdl_audio_set_speed(CivSdlAudio *audio, double speed);
+/* Muted: core PCM is discarded and the device paused.  Unmuting re-primes. */
+void civ_sdl_audio_set_muted(CivSdlAudio *audio, int muted);
 
 /* Moves all PCM the core has produced into the output queue (or discards it
    when no device is open).  Safe to call mid-frame. */

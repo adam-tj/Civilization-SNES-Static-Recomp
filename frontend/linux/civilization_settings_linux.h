@@ -25,6 +25,8 @@ typedef struct CivLinuxSettings {
     int fullscreen_on_play;
     int show_fps_counter;
     int ntsc_frame_lock;
+    int game_speed_percent;     /* 100, 150, 200 or 300 (60/90/120/180 Hz) */
+    int fast_forward_percent;   /* speed while Tab is held: 200..800 */
     int widescreen;
     int snapshot_slot;          /* 1..5 */
     int input_source;
@@ -48,8 +50,14 @@ int civ_linux_settings_save(const CivLinuxSettings *settings, const char *path);
 uint16_t civ_linux_binding_mask(int action);
 const char *civ_linux_binding_action_name(int action);
 uint16_t civ_linux_settings_key_input(const CivLinuxSettings *settings, int scancode);
-/* Keys owned by launcher shortcuts (Escape, F1-F12, 1, 2). */
+/* Keys owned by launcher shortcuts (Escape, F1-F12, 1, 2, Tab). */
 int civ_linux_key_is_reserved(int scancode);
+
+/* Allowed speed values, in percent of the NTSC rate. */
+#define CIV_LINUX_GAME_SPEED_COUNT 4
+#define CIV_LINUX_FAST_FORWARD_COUNT 4
+extern const int civ_linux_game_speeds[CIV_LINUX_GAME_SPEED_COUNT];
+extern const int civ_linux_fast_forward_speeds[CIV_LINUX_FAST_FORWARD_COUNT];
 int civ_linux_key_bindings_valid(const int bindings[CIV_LINUX_BINDING_COUNT]);
 
 #ifdef __cplusplus
