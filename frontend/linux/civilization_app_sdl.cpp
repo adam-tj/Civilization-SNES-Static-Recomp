@@ -26,6 +26,7 @@ extern "C" {
 #include <algorithm>
 #include <atomic>
 #include <cfloat>
+#include <cctype>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -103,6 +104,21 @@ struct App {
     uint64_t remainder_accumulator = 0u;
     int active_speed_percent = 100;
     bool fast_forward_held = false;
+    bool fast_forward_key = false;   // Tab
+    bool fast_forward_pad = false;   // controller launcher action
+
+    // Controller launcher actions and menu navigation.
+    bool pad_action_active[CIV_LINUX_PAD_ACTION_COUNT] = {};
+    uint32_t pad_suppressed = 0u;    // controls in use by an action, hidden from the game
+    SDL_Gamepad *imgui_gamepad = nullptr;
+    bool pause_panel_visible = false;
+    // Last device used for the launcher UI: the controller gets the pause
+    // panel, keyboard/mouse get the menu bar.
+    bool ui_gamepad = false;
+    uint32_t previous_pad_controls = 0u;
+    int capture_chord_action = -1;   // Controls: capturing a launcher-action chord
+    int capture_chord[CIV_LINUX_PAD_CHORD_SIZE] = {};
+    int capture_chord_count = 0;
     uint64_t next_deadline_ns = 0u;
     uint64_t last_render_ns = 0u;
 
@@ -275,7 +291,9 @@ void update_window_title() {
 }
 
 void apply_presentation(bool playing) {
-    bool fullscreen = playing && g.settings.fullscreen_on_play;
+    // Full screen stays on while paused (menus are drawn over the game);
+    // only the launcher with no game loaded is always windowed.
+    bool fullscreen = g.settings.fullscreen_on_play && g.game != nullptr;
     if (fullscreen != g.fullscreen_active) {
         SDL_SetWindowFullscreen(g.window, fullscreen);
         g.fullscreen_active = fullscreen;
@@ -329,10 +347,17 @@ void apply_speed() {
     update_window_title();
 }
 
-void set_fast_forward(bool held) {
+void update_fast_forward() {
+    bool held = g.fast_forward_key || g.fast_forward_pad;
     if (g.fast_forward_held == held) return;
     g.fast_forward_held = held;
     apply_speed();
+}
+
+void release_fast_forward() {
+    g.fast_forward_key = false;
+    g.fast_forward_pad = false;
+    update_fast_forward();
 }
 
 // ---------------------------------------------------------------- SRAM
@@ -401,6 +426,7 @@ void open_dialog(Dialog dialog, const char *pause_message) {
     g.edit = g.settings;
     g.capture_key_action = -1;
     g.capture_pad_action = -1;
+    g.capture_chord_action = -1;
     g.controls_message.clear();
     if (dialog == Dialog::Audio) {
         static char names[kMaxAudioDevices][256];
@@ -415,6 +441,7 @@ void close_dialog() {
     g.dialog = Dialog::None;
     g.capture_key_action = -1;
     g.capture_pad_action = -1;
+    g.capture_chord_action = -1;
     if (closed == Dialog::Welcome && !g.settings.welcome_shown) {
         g.settings.welcome_shown = 1;
         save_settings();
@@ -436,7 +463,7 @@ void show_message(const std::string &title, const std::string &text) {
 void pause_game(const char *message) {
     civ_sdl_audio_pause(&g.audio);
     g.paused = true;
-    set_fast_forward(false);
+    release_fast_forward();
     civ_input_latch_reset(&g.keys);
     g.gamepad_input = 0u;
     apply_presentation(false);
@@ -857,9 +884,10 @@ void capture_core_screenshot() {
         set_status("Load the ROM before capturing a frame.");
         return;
     }
-    if (g.fullscreen_active) {
+    if (g.fullscreen_active && !g.paused) {
         // Capture the full presented screen on the next render, matching the
-        // Windows launcher's full-screen behaviour.
+        // Windows launcher's full-screen behaviour.  While paused the menus
+        // are on screen, so the clean core frame is saved instead.
         g.capture_presented_request = true;
         return;
     }
@@ -930,8 +958,8 @@ void toggle_fullscreen_setting() {
     save_settings();
     apply_presentation(g.game && !g.paused);
     set_status(g.settings.fullscreen_on_play
-                   ? "Full screen will be used while playing."
-                   : "The game will play in a window.");
+                   ? "Full screen on (stays on while paused)."
+                   : "Windowed mode.");
 }
 
 // ---------------------------------------------------------------- input
@@ -967,9 +995,10 @@ void on_key_down(const SDL_KeyboardEvent &key) {
         if (!key.repeat) handle_key_capture(code);
         return;
     }
-    if (g.capture_pad_action >= 0) {
+    if (g.capture_pad_action >= 0 || g.capture_chord_action >= 0) {
         if (code == SDL_SCANCODE_ESCAPE) {
             g.capture_pad_action = -1;
+            g.capture_chord_action = -1;
             g.controls_message = "Gamepad change cancelled.";
         }
         return;
@@ -1005,7 +1034,10 @@ void on_key_down(const SDL_KeyboardEvent &key) {
             case SDL_SCANCODE_1: save_current_snapshot(); return;
             case SDL_SCANCODE_2: load_current_snapshot(); return;
             case SDL_SCANCODE_TAB:
-                if (g.game && !g.paused) set_fast_forward(true);
+                if (g.game && !g.paused) {
+                    g.fast_forward_key = true;
+                    update_fast_forward();
+                }
                 return;
             default: break;
         }
@@ -1021,7 +1053,8 @@ void on_key_down(const SDL_KeyboardEvent &key) {
 
 void on_key_up(const SDL_KeyboardEvent &key) {
     if (key.scancode == SDL_SCANCODE_TAB) {
-        set_fast_forward(false);
+        g.fast_forward_key = false;
+        update_fast_forward();
         return;
     }
     if (!g.game || g.paused) return;
@@ -1040,12 +1073,19 @@ void handle_event(const SDL_Event &event) {
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             civ_input_latch_reset(&g.keys);
-            set_fast_forward(false);
+            release_fast_forward();
             if (g.settings.pause_on_focus_loss && g.game && !g.paused)
                 pause_game("Paused because the window lost focus.");
             break;
         case SDL_EVENT_KEY_DOWN:
+            g.ui_gamepad = false;
             on_key_down(event.key);
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_WHEEL:
+            // Relative motion while the pointer is hidden in play is ignored.
+            if (g.paused || !g.game) g.ui_gamepad = false;
             break;
         case SDL_EVENT_KEY_UP:
             on_key_up(event.key);
@@ -1061,9 +1101,99 @@ void SDLCALL pump_audio_during_render(CivilizationRecomp *game, void *opaque) {
     civ_sdl_audio_pump(static_cast<CivSdlAudio *>(opaque), game);
 }
 
+// ---------------------------------------------------------------- controller
+
+bool any_capture_active() {
+    return g.capture_key_action >= 0 || g.capture_pad_action >= 0 ||
+           g.capture_chord_action >= 0;
+}
+
+uint32_t pressed_gamepad_controls() {
+    uint32_t pressed = 0u;
+    for (int control = CIV_GAMEPAD_DPAD_UP; control <= CIV_GAMEPAD_CONTROL_LAST; ++control)
+        if (civ_gamepad_control_pressed(&g.gamepad, control))
+            pressed |= CIV_GAMEPAD_CONTROL_BIT(control);
+    return pressed;
+}
+
+uint32_t chord_bits(const int chord[CIV_LINUX_PAD_CHORD_SIZE]) {
+    uint32_t bits = 0u;
+    for (int n = 0; n < CIV_LINUX_PAD_CHORD_SIZE; ++n)
+        if (chord[n] >= CIV_GAMEPAD_DPAD_UP && chord[n] <= CIV_GAMEPAD_CONTROL_LAST)
+            bits |= CIV_GAMEPAD_CONTROL_BIT(chord[n]);
+    return bits;
+}
+
+void pad_menu_action() {
+    if (g.loading.load()) return;
+    if (g.dialog != Dialog::None) close_dialog();
+    else if (g.game) toggle_pause_play();
+}
+
+// Once per host frame, paused or running: refresh the controller, hand it to
+// ImGui for menu navigation, run launcher actions and compute the SNES input.
+// Controls used by an active launcher action are hidden from the game until
+// they are released, so e.g. LT+Up does not also move the cursor up.
+void service_gamepad() {
+    civ_gamepad_refresh(&g.gamepad);
+    SDL_Gamepad *handle = civ_gamepad_handle(&g.gamepad);
+    if (handle != g.imgui_gamepad) {
+        g.imgui_gamepad = handle;
+        ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual,
+                                      handle ? &g.imgui_gamepad : nullptr,
+                                      handle ? 1 : 0);
+    }
+    ImGuiIO &io = ImGui::GetIO();
+    const bool capturing = any_capture_active();
+    // Menu navigation only while the launcher UI is visible.  During play
+    // the game owns the controller and keyboard (ImGui would otherwise react
+    // to e.g. the west face button or Tab with its window-switching
+    // highlight).  While a binding is being captured, controller presses
+    // must not also move the menu focus.
+    const bool ui_visible = g.paused || !g.game;
+    if (ui_visible && !capturing) io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+    if (ui_visible) io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+
+    const uint32_t pressed = pressed_gamepad_controls();
+    if (pressed & ~g.previous_pad_controls) g.ui_gamepad = true;
+    g.previous_pad_controls = pressed;
+    g.pad_suppressed &= pressed;
+    for (int action = 0; action < CIV_LINUX_PAD_ACTION_COUNT; ++action) {
+        const uint32_t bits = chord_bits(g.settings.pad_actions[action]);
+        const bool active = !capturing && bits != 0u && (pressed & bits) == bits;
+        const bool edge = active && !g.pad_action_active[action];
+        g.pad_action_active[action] = active;
+        if (active) g.pad_suppressed |= bits;
+        switch (action) {
+            case CIV_LINUX_PAD_MENU:
+            case CIV_LINUX_PAD_MENU_ALT:
+                if (edge) pad_menu_action();
+                break;
+            case CIV_LINUX_PAD_FAST_FORWARD:
+                if (g.fast_forward_pad != (active && g.game && !g.paused)) {
+                    g.fast_forward_pad = active && g.game && !g.paused;
+                    update_fast_forward();
+                }
+                break;
+            case CIV_LINUX_PAD_QUICK_SAVE:
+                if (edge && g.dialog == Dialog::None) save_current_snapshot();
+                break;
+            case CIV_LINUX_PAD_QUICK_LOAD:
+                if (edge && g.dialog == Dialog::None) load_current_snapshot();
+                break;
+            default:
+                break;
+        }
+    }
+    g.gamepad_input = (g.game && !g.paused)
+        ? civ_gamepad_snes_mask(&g.gamepad, g.settings.gamepad_bindings, g.pad_suppressed)
+        : 0u;
+}
+
 bool advance_one_frame() {
     if (!g.game) return true;
-    g.gamepad_input = civ_gamepad_poll(&g.gamepad, g.settings.gamepad_bindings);
     CivilizationRecompFrameResult result{};
     uint16_t input = current_gameplay_input();
     if (!civilization_recomp_advance_streamed(g.game, input, 1u,
@@ -1126,8 +1256,11 @@ std::string welcome_text() {
         "F6 - Audio settings\n"
         "F7 - Run the selected ROM\n"
         "F8 - Capture the current game frame\n"
-        "F11 or Alt+Enter - Toggle full screen while playing\n"
+        "F11 or Alt+Enter - Toggle full screen\n"
         "Tab (hold) - Fast-forward (speed and game speed are in Settings)\n"
+        "Controller: Guide or Back+Start - pause/menu, hold right trigger -\n"
+        "fast-forward, left trigger + Up/Down - save/load current snapshot.\n"
+        "In menus: D-pad moves, A selects, B goes back (rebind in Controls).\n"
         "Ctrl+O - Open a ROM, Ctrl+Q - Quit\n\n"
         "ROM title: Civilization\n"
         "Region: USA NTSC\n"
@@ -1177,7 +1310,7 @@ void draw_settings_dialog() {
     value = g.edit.widescreen != 0;
     if (ImGui::Checkbox("Widescreen map view (398x224)", &value)) g.edit.widescreen = value;
     value = g.edit.fullscreen_on_play != 0;
-    if (ImGui::Checkbox("Use full screen when playing", &value)) g.edit.fullscreen_on_play = value;
+    if (ImGui::Checkbox("Full screen", &value)) g.edit.fullscreen_on_play = value;
     {
         static const char *speed_labels[CIV_LINUX_GAME_SPEED_COUNT] = {
             "100% - normal (60 Hz)", "150% (90 Hz)", "200% (120 Hz)", "300% (180 Hz)"};
@@ -1200,6 +1333,17 @@ void draw_settings_dialog() {
             g.edit.fast_forward_percent = civ_linux_fast_forward_speeds[index];
         ImGui::SetItemTooltip("Speed while Tab is held. Sound is muted while fast-forwarding.");
     }
+    {
+        static const char *backend_labels[CIV_LINUX_BACKEND_COUNT] = {
+            "Auto (X11 on GNOME, otherwise native)", "Wayland (native)",
+            "X11 / XWayland"};
+        ImGui::Combo("Display backend", &g.edit.display_backend, backend_labels,
+                     CIV_LINUX_BACKEND_COUNT);
+        const char *driver = SDL_GetCurrentVideoDriver();
+        ImGui::SetItemTooltip("Takes effect after restarting the launcher.\n"
+                              "Currently using: %s%s", driver ? driver : "unknown",
+                              std::getenv("SDL_VIDEO_DRIVER") ? " (set by SDL_VIDEO_DRIVER)" : "");
+    }
     value = g.edit.ntsc_frame_lock != 0;
     if (ImGui::Checkbox("Lock to exact NTSC frame rate (60.0988 Hz x speed)", &value)) g.edit.ntsc_frame_lock = value;
     value = g.edit.show_fps_counter != 0;
@@ -1211,8 +1355,11 @@ void draw_settings_dialog() {
     ImGui::Spacing();
     if (dialog_button("Apply")) {
         int widescreen = g.edit.widescreen;
+        const bool backend_changed = g.settings.display_backend != g.edit.display_backend;
+        g.settings.display_backend = g.edit.display_backend;
         g.settings.integer_scale = g.edit.integer_scale;
         g.settings.fullscreen_on_play = g.edit.fullscreen_on_play;
+        apply_presentation(g.game && !g.paused);
         g.settings.ntsc_frame_lock = g.edit.ntsc_frame_lock;
         g.settings.game_speed_percent = g.edit.game_speed_percent;
         g.settings.fast_forward_percent = g.edit.fast_forward_percent;
@@ -1223,6 +1370,8 @@ void draw_settings_dialog() {
         save_settings();
         if (widescreen != g.settings.widescreen) set_widescreen(widescreen != 0);
         else set_status("Settings changed and saved.");
+        if (backend_changed)
+            set_status("Settings saved. The display backend changes after restarting the launcher.");
         open = false;
     }
     ImGui::SameLine();
@@ -1258,6 +1407,34 @@ void draw_controls_dialog() {
         if (g.capture_pad_action >= 0 &&
             SDL_GetTicksNS() - g.capture_started_ns > kGamepadCaptureTimeoutNs) {
             g.capture_pad_action = -1;
+            g.controls_message = "No gamepad control was pressed; change cancelled.";
+        }
+    }
+
+    // Launcher-action chord capture: wait until everything is released, then
+    // record up to two controls in press order; releasing all finishes.
+    if (g.capture_chord_action >= 0) {
+        const uint32_t pressed = pressed_gamepad_controls();
+        if (g.capture_wait_neutral) {
+            if (pressed == 0u) g.capture_wait_neutral = false;
+        } else if (pressed != 0u) {
+            for (int control = CIV_GAMEPAD_DPAD_UP; control <= CIV_GAMEPAD_CONTROL_LAST; ++control) {
+                if (!(pressed & CIV_GAMEPAD_CONTROL_BIT(control))) continue;
+                bool known = false;
+                for (int n = 0; n < g.capture_chord_count; ++n)
+                    if (g.capture_chord[n] == control) known = true;
+                if (!known && g.capture_chord_count < CIV_LINUX_PAD_CHORD_SIZE)
+                    g.capture_chord[g.capture_chord_count++] = control;
+            }
+        } else if (g.capture_chord_count > 0) {
+            for (int n = 0; n < CIV_LINUX_PAD_CHORD_SIZE; ++n)
+                g.edit.pad_actions[g.capture_chord_action][n] =
+                    n < g.capture_chord_count ? g.capture_chord[n] : 0;
+            g.capture_chord_action = -1;
+        }
+        if (g.capture_chord_action >= 0 &&
+            SDL_GetTicksNS() - g.capture_started_ns > kGamepadCaptureTimeoutNs) {
+            g.capture_chord_action = -1;
             g.controls_message = "No gamepad control was pressed; change cancelled.";
         }
     }
@@ -1306,7 +1483,57 @@ void draw_controls_dialog() {
         ImGui::EndTable();
     }
     if (!g.controls_message.empty()) ImGui::TextUnformatted(g.controls_message.c_str());
-    ImGui::TextDisabled("Escape, F1-F12, 1 and 2 are reserved for launcher shortcuts.");
+    ImGui::TextDisabled("Escape, F1-F12, Tab, 1 and 2 are reserved for launcher shortcuts.");
+
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Launcher actions (controller)");
+    if (ImGui::BeginTable("pad_actions", 2,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Action");
+        ImGui::TableSetupColumn("Controller (hold together)");
+        ImGui::TableHeadersRow();
+        for (int action = 0; action < CIV_LINUX_PAD_ACTION_COUNT; ++action) {
+            ImGui::PushID(100 + action);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(civ_linux_pad_action_name(action));
+            ImGui::TableSetColumnIndex(1);
+            std::string label;
+            if (g.capture_chord_action == action) {
+                label = "Press one or two controls, then release...";
+            } else {
+                for (int n = 0; n < CIV_LINUX_PAD_CHORD_SIZE; ++n) {
+                    int control = g.edit.pad_actions[action][n];
+                    if (!control) continue;
+                    char name[160];
+                    civ_gamepad_control_display_name(&g.gamepad, control, name, sizeof(name));
+                    if (!label.empty()) label += " + ";
+                    label += name;
+                }
+                if (label.empty()) label = "Unbound";
+            }
+            if (ImGui::Button((label + "##chord").c_str(), ImVec2(-80.0f * g.ui_scale, 0.0f))) {
+                g.capture_key_action = -1;
+                g.capture_pad_action = -1;
+                g.capture_chord_action = action;
+                g.capture_chord_count = 0;
+                g.capture_wait_neutral = true;
+                g.capture_started_ns = SDL_GetTicksNS();
+                g.controls_message.clear();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear", ImVec2(-FLT_MIN, 0.0f))) {
+                g.edit.pad_actions[action][0] = 0;
+                g.edit.pad_actions[action][1] = 0;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Controls used by a launcher action are not sent to the game while held.\n"
+                        "In menus: D-pad/stick moves, A selects, B goes back.");
     ImGui::Spacing();
     if (ImGui::Button("Default keys")) {
         CivLinuxSettings defaults;
@@ -1316,7 +1543,10 @@ void draw_controls_dialog() {
     ImGui::SameLine();
     if (ImGui::Button("Classic keys (Z/X)")) civ_linux_settings_classic_keys(&g.edit);
     ImGui::SameLine();
-    if (ImGui::Button("Default gamepad")) civ_gamepad_default_bindings(g.edit.gamepad_bindings);
+    if (ImGui::Button("Default gamepad")) {
+        civ_gamepad_default_bindings(g.edit.gamepad_bindings);
+        civ_linux_settings_default_pad_actions(g.edit.pad_actions);
+    }
     ImGui::Separator();
     if (dialog_button("Apply")) {
         if (!civ_linux_key_bindings_valid(g.edit.key_bindings)) {
@@ -1326,6 +1556,8 @@ void draw_controls_dialog() {
                         sizeof(g.settings.key_bindings));
             std::memcpy(g.settings.gamepad_bindings, g.edit.gamepad_bindings,
                         sizeof(g.settings.gamepad_bindings));
+            std::memcpy(g.settings.pad_actions, g.edit.pad_actions,
+                        sizeof(g.settings.pad_actions));
             g.settings.input_source = g.edit.input_source;
             if (civ_linux_settings_save(&g.settings, g.paths.settings_path))
                 set_status("Control settings changed and saved.");
@@ -1452,8 +1684,20 @@ void draw_rom_path_dialog() {
     if (!accepted.empty()) select_rom_path(accepted);
 }
 
+// Controller "back" (east face button, Xbox B / PlayStation Circle).
+bool gamepad_back_pressed() {
+    return !any_capture_active() &&
+           ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) &&
+           !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId |
+                                       ImGuiPopupFlags_AnyPopupLevel);
+}
+
 void draw_dialogs() {
     if (g.dialog == Dialog::None) return;
+    if (gamepad_back_pressed()) {
+        close_dialog();
+        return;
+    }
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     ImGui::GetBackgroundDrawList()->AddRectFilled(
         viewport->Pos,
@@ -1485,6 +1729,12 @@ void draw_dialogs() {
     }
 }
 
+void open_rom_path_dialog() {
+    std::snprintf(g.rom_path_input, sizeof(g.rom_path_input), "%s",
+                  g.rom_path.empty() ? g.paths.rom_directory : g.rom_path.c_str());
+    open_dialog(Dialog::RomPath, nullptr);
+}
+
 float draw_main_menu() {
     float height = 0.0f;
     bool loading = g.loading.load();
@@ -1493,11 +1743,8 @@ float draw_main_menu() {
     height = ImGui::GetWindowSize().y;
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("Open ROM...", "Ctrl+O", false, idle)) browse_for_rom();
-        if (ImGui::MenuItem("Open ROM by path...", nullptr, false, idle)) {
-            std::snprintf(g.rom_path_input, sizeof(g.rom_path_input), "%s",
-                          g.rom_path.empty() ? g.paths.rom_directory : g.rom_path.c_str());
-            open_dialog(Dialog::RomPath, nullptr);
-        }
+        if (ImGui::MenuItem("Open ROM by path...", nullptr, false, idle))
+            open_rom_path_dialog();
         if (ImGui::MenuItem("Run", "F7", false, idle && !g.game && !g.rom_path.empty()))
             start_rom_load(true);
         if (ImGui::MenuItem(g.paused ? "Play" : "Pause", "Escape", false, idle && g.game))
@@ -1526,7 +1773,7 @@ float draw_main_menu() {
         if (ImGui::MenuItem("Audio Settings...", "F6", false, idle))
             open_dialog(Dialog::Audio, nullptr);
         ImGui::Separator();
-        if (ImGui::MenuItem("Use Full Screen When Playing", "F11",
+        if (ImGui::MenuItem("Full Screen", "F11",
                             g.settings.fullscreen_on_play != 0, !loading))
             toggle_fullscreen_setting();
         if (ImGui::MenuItem("Use Widescreen Map View", nullptr,
@@ -1568,12 +1815,85 @@ float draw_status_bar() {
     return height;
 }
 
+// Settings toggles and Help, shared by the pause panel and the controller
+// start screen so every menu-bar command is reachable without it.
+void draw_panel_common_buttons(const ImVec2 &size) {
+    ImGui::SeparatorText("Settings");
+    if (ImGui::Button("Settings...", size)) open_dialog(Dialog::Settings, nullptr);
+    if (ImGui::Button("Controller bindings...", size)) open_dialog(Dialog::Controls, nullptr);
+    if (ImGui::Button("Audio settings...", size)) open_dialog(Dialog::Audio, nullptr);
+    if (ImGui::Button(g.settings.fullscreen_on_play ? "Full screen: On"
+                                                    : "Full screen: Off",
+                      size))
+        toggle_fullscreen_setting();
+    if (ImGui::Button(g.settings.widescreen ? "Widescreen map: On" : "Widescreen map: Off",
+                      size))
+        set_widescreen(!g.settings.widescreen);
+    if (ImGui::Button(g.settings.auto_run_on_load ? "Auto-run at startup: On"
+                                                  : "Auto-run at startup: Off",
+                      size)) {
+        g.settings.auto_run_on_load = !g.settings.auto_run_on_load;
+        save_settings();
+        set_status(g.settings.auto_run_on_load
+                       ? "Auto-Run enabled for the next launch."
+                       : "Auto-Run disabled. Found ROMs will wait for Run.");
+    }
+    ImGui::SeparatorText("Help");
+    if (ImGui::Button("Welcome and shortcuts", size)) open_dialog(Dialog::Welcome, nullptr);
+    if (ImGui::Button("About", size)) open_dialog(Dialog::About, nullptr);
+    if (ImGui::Button("Quit", size)) g.quit = true;
+}
+
+// Paused with a game loaded and the controller in use: every launcher
+// command as large buttons, focused on appearance (D-pad + A, B resumes).
+void draw_pause_panel() {
+    const bool visible = g.ui_gamepad && g.game && g.paused &&
+                         g.dialog == Dialog::None && !g.loading.load();
+    const bool appearing = visible && !g.pause_panel_visible;
+    g.pause_panel_visible = visible;
+    if (!visible) return;
+    if (gamepad_back_pressed()) {
+        play_game();
+        return;
+    }
+    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (appearing) ImGui::SetNextWindowFocus();
+    ImGui::Begin("Paused", nullptr,
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    const ImVec2 size(240.0f * g.ui_scale, 0.0f);
+    if (appearing) ImGui::SetKeyboardFocusHere();
+    if (ImGui::Button("Resume", size)) play_game();
+    ImGui::SeparatorText("Game");
+    const std::string save_current =
+        format("Save to current slot (%d)", g.settings.snapshot_slot);
+    const std::string load_current =
+        format("Load from current slot (%d)", g.settings.snapshot_slot);
+    if (ImGui::Button(save_current.c_str(), size)) save_current_snapshot();
+    if (ImGui::Button(load_current.c_str(), size)) load_current_snapshot();
+    if (ImGui::Button("Save snapshot...", size)) show_snapshot_window(true);
+    if (ImGui::Button("Load snapshot...", size)) show_snapshot_window(false);
+    if (ImGui::Button("Capture game frame", size)) capture_core_screenshot();
+    if (ImGui::Button("Reset ROM", size)) reset_game();
+    if (ImGui::Button("Open another ROM...", size)) browse_for_rom();
+    if (ImGui::Button("Open ROM by path...", size)) open_rom_path_dialog();
+    draw_panel_common_buttons(size);
+    ImGui::TextDisabled("D-pad move, A select, B resume");
+    ImGui::End();
+}
+
 void draw_start_panel() {
-    if (g.game || g.dialog != Dialog::None) return;
+    static bool was_visible = false;
+    const bool visible = !g.game && g.dialog == Dialog::None;
+    const bool appearing = visible && !was_visible;
+    was_visible = visible;
+    if (!visible) return;
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     const float width = std::min(560.0f * g.ui_scale, viewport->WorkSize.x - 32.0f);
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(width, 0.0f));
+    if (appearing) ImGui::SetNextWindowFocus();
     ImGui::Begin("##start", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
@@ -1595,6 +1915,11 @@ void draw_start_panel() {
             ImGui::SameLine();
         }
         if (dialog_button("Open ROM...")) browse_for_rom();
+        if (g.ui_gamepad) {
+            if (ImGui::Button("Open ROM by path...", ImVec2(-FLT_MIN, 0.0f)))
+                open_rom_path_dialog();
+            draw_panel_common_buttons(ImVec2(-FLT_MIN, 0.0f));
+        }
     }
     ImGui::PopTextWrapPos();
     ImGui::End();
@@ -1678,9 +2003,11 @@ void render() {
     float bottom = 0.0f;
     const bool ui = g.paused || !g.game;
     if (ui) {
-        top = draw_main_menu();
+        // Menu bar for keyboard/mouse; the controller uses the panels.
+        if (!g.ui_gamepad) top = draw_main_menu();
         bottom = draw_status_bar();
         draw_start_panel();
+        draw_pause_panel();
         draw_dialogs();
     }
     ImGui::Render();
@@ -1690,7 +2017,8 @@ void render() {
     SDL_SetRenderDrawColor(g.renderer, 0, 0, 0, 255);
     SDL_RenderClear(g.renderer);
     draw_game(top, bottom);
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g.renderer);
+    // During play nothing from the launcher UI is drawn over the game.
+    if (ui) ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g.renderer);
     if (g.capture_presented_request) capture_presented_screen();
     if (g.ui_capture_path && ++g.rendered_frames == 30u) {
         SDL_Surface *surface = SDL_RenderReadPixels(g.renderer, nullptr);
@@ -1722,6 +2050,7 @@ void run_frame_loop_iteration() {
     }
     service_loader();
     service_file_dialog();
+    service_gamepad();
     if (!g.game || g.paused) {
         render();
         return;
@@ -1794,12 +2123,44 @@ void fatal(const char *message) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kAppTitle, message, g.window);
 }
 
+bool running_on_gnome_wayland() {
+    const char *desktop = std::getenv("XDG_CURRENT_DESKTOP");
+    const char *wayland = std::getenv("WAYLAND_DISPLAY");
+    const char *x11 = std::getenv("DISPLAY");
+    if (!desktop || !wayland || !wayland[0] || !x11 || !x11[0]) return false;
+    std::string lower(desktop);
+    for (char &c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower.find("gnome") != std::string::npos;
+}
+
+// Display backend.  An explicit SDL_VIDEO_DRIVER always wins.  Auto uses X11
+// (XWayland) on GNOME's Wayland session, where the native Wayland path's
+// client-side decorations leave unrepainted outlines behind after full-screen
+// changes; elsewhere SDL chooses.  Each choice keeps the other as a fallback.
+void apply_display_backend_hint() {
+    const char *forced = std::getenv("SDL_VIDEO_DRIVER");
+    if (forced && forced[0]) return;
+    switch (g.settings.display_backend) {
+        case CIV_LINUX_BACKEND_WAYLAND:
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+            break;
+        case CIV_LINUX_BACKEND_X11:
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+            break;
+        default:
+            if (running_on_gnome_wayland())
+                SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+            break;
+    }
+}
+
 void setup_imgui() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard |
+                      ImGuiConfigFlags_NavEnableGamepad;
     ImGui::StyleColorsDark();
     ImGuiStyle &style = ImGui::GetStyle();
     style.WindowRounding = 6.0f;
@@ -1846,19 +2207,22 @@ int main(int argc, char **argv) {
     SDL_SetAppMetadata(kAppTitle, CIVILIZATION_RECOMP_VERSION,
                        "io.github.civilization_snes_recomp");
     SDL_SetHint(SDL_HINT_APP_ID, CIV_LINUX_APP_DIRECTORY);
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "SDL initialisation failed: %s\n", SDL_GetError());
-        return 1;
-    }
-
+    // Settings are read before SDL starts: the display backend must be
+    // chosen before the video subsystem initialises.
     char error[512] = {};
     if (!civ_linux_paths_init(&g.paths, error, sizeof(error))) {
         fatal(error);
-        SDL_Quit();
         return 1;
     }
     bool settings_existed = civ_linux_settings_load(&g.settings, g.paths.settings_path) != 0;
     if (!settings_existed) save_settings();
+    apply_display_backend_hint();
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+        std::fprintf(stderr, "SDL initialisation failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_Log("Video driver: %s", SDL_GetCurrentVideoDriver());
     set_pacing_speed(effective_speed_percent());
 
     // Window sized for a 4:3 game area plus menu and status bars.

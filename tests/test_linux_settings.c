@@ -61,6 +61,7 @@ int main(int argc, char **argv) {
     original.game_speed_percent = 200;
     original.fast_forward_percent = 800;
     original.widescreen = 0;
+    original.display_backend = CIV_LINUX_BACKEND_X11;
     original.snapshot_slot = 4;
     original.input_source = CIV_LINUX_INPUT_SOURCE_GAMEPAD;
     original.welcome_shown = 1;
@@ -68,6 +69,11 @@ int main(int argc, char **argv) {
     original.key_bindings[5] = SDL_SCANCODE_EQUALS;
     original.key_bindings[10] = SDL_SCANCODE_SEMICOLON;
     original.gamepad_bindings[4] = CIV_GAMEPAD_RIGHT_TRIGGER;
+    original.pad_actions[CIV_LINUX_PAD_MENU][0] = CIV_GAMEPAD_RIGHT_STICK_BUTTON;
+    original.pad_actions[CIV_LINUX_PAD_QUICK_SAVE][0] = CIV_GAMEPAD_LEFT_SHOULDER;
+    original.pad_actions[CIV_LINUX_PAD_QUICK_SAVE][1] = CIV_GAMEPAD_DPAD_LEFT;
+    original.pad_actions[CIV_LINUX_PAD_QUICK_LOAD][0] = 0;
+    original.pad_actions[CIV_LINUX_PAD_QUICK_LOAD][1] = 0;
     original.audio_enabled = 0;
     original.audio_volume_percent = 73;
     original.audio_extra_latency_ms = 12;
@@ -90,7 +96,9 @@ int main(int argc, char **argv) {
     CHECK(write_text(path,
         "[General]\nIntegerScale=9\nSnapshotSlot=0\n"
         "GameSpeedPercent=175\nFastForwardPercent=100\n"
+        "[Display]\nBackend=bogus\n"
         "[Input]\nKey0=Escape\nKey1=Down\nGamepadAction3=99\n"
+        "PadMenu=99\nPadQuickLoad=0+7\nPadFastForward=junk\n"
         "[Audio]\nVolumePercent=400\nExtraLatencyMs=-5\n"));
     CHECK(civ_linux_settings_load(&loaded, path) == 1);
     civ_linux_settings_defaults(&original);
@@ -98,11 +106,18 @@ int main(int argc, char **argv) {
     CHECK(loaded.snapshot_slot == 1);
     CHECK(loaded.game_speed_percent == 100);
     CHECK(loaded.fast_forward_percent == 400);
+    CHECK(loaded.display_backend == CIV_LINUX_BACKEND_AUTO);
     CHECK(loaded.audio_volume_percent == 100);
     CHECK(loaded.audio_extra_latency_ms == 0);
     CHECK(memcmp(loaded.key_bindings, original.key_bindings, sizeof(loaded.key_bindings)) == 0);
     CHECK(memcmp(loaded.gamepad_bindings, original.gamepad_bindings,
                  sizeof(loaded.gamepad_bindings)) == 0);
+    CHECK(loaded.pad_actions[CIV_LINUX_PAD_MENU][0] == 0);           /* 99 rejected */
+    CHECK(loaded.pad_actions[CIV_LINUX_PAD_QUICK_LOAD][0] == 7 &&    /* 0+7 -> 7 */
+          loaded.pad_actions[CIV_LINUX_PAD_QUICK_LOAD][1] == 0);
+    CHECK(loaded.pad_actions[CIV_LINUX_PAD_FAST_FORWARD][0] ==        /* junk ignored */
+          CIV_GAMEPAD_RIGHT_TRIGGER);
+    CHECK(original.pad_actions[CIV_LINUX_PAD_MENU][0] == CIV_GAMEPAD_GUIDE);
 
     /* Reserved launcher keys and duplicates are rejected. */
     original.key_bindings[0] = SDL_SCANCODE_F5;

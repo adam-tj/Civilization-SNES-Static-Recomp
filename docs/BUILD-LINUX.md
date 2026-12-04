@@ -64,8 +64,18 @@ the game is paused:
 | F4 / F5 / F6 | Settings / Controller bindings / Audio settings |
 | F7 | Run the selected ROM |
 | F8 | Capture the current game frame (full screen captures the screen) |
-| F11, Alt+Enter | Toggle full screen while playing |
+| F11, Alt+Enter | Toggle full screen (stays on while paused) |
 | Tab (hold) | Fast-forward (200-800%, sound muted) |
+
+Controller (defaults, rebindable under Controls → Launcher actions):
+Guide or Back+Start pauses and shows the pause panel, holding the right
+trigger fast-forwards, left trigger + D-pad Up/Down saves/loads the current
+snapshot slot. In all launcher menus the D-pad or left stick moves, A selects
+and B goes back (B on the pause panel resumes). Controls held for a launcher
+action are not passed to the game. The launcher follows the device you used
+last: after a controller press it shows the pause panel (every command as
+large buttons) instead of the menu bar; a key press or mouse use brings the
+menu bar back.
 | Ctrl+O / Ctrl+Q | Open a ROM / Quit |
 
 Default SNES keys: arrows, D = B, F = A, A = Y, S = X, E = L, R = R, G = Start,
@@ -87,6 +97,13 @@ locations because the program itself may be read-only (Nix store):
 
 Set `CIVILIZATION_SNES_RECOMP_HOME=/some/dir` to keep all of them in one
 directory instead.
+
+Display backend (Settings, F4; applies after a restart): **Auto** uses X11
+through XWayland on a GNOME Wayland session, because GNOME leaves faint
+outlines of the native-Wayland window's client-side decorations on screen
+after full-screen changes; elsewhere SDL picks (usually native Wayland).
+**Wayland** and **X11** force one or the other. `SDL_VIDEO_DRIVER` in the
+environment overrides the setting.
 
 Game speed (Settings, F4): 100% is the real console rate (60.0988 Hz);
 150%, 200% and 300% run the whole game 1.5x, 2x or 3x faster (90, 120 or

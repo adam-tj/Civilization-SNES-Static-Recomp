@@ -37,8 +37,12 @@ typedef enum CivGamepadControl {
     CIV_GAMEPAD_BACK,
     CIV_GAMEPAD_LEFT_STICK_BUTTON,
     CIV_GAMEPAD_RIGHT_STICK_BUTTON,
-    CIV_GAMEPAD_CONTROL_LAST = CIV_GAMEPAD_RIGHT_STICK_BUTTON
+    CIV_GAMEPAD_GUIDE,
+    CIV_GAMEPAD_CONTROL_LAST = CIV_GAMEPAD_GUIDE
 } CivGamepadControl;
+
+/* Bit for a control in a suppression set (controls are 1..CONTROL_LAST). */
+#define CIV_GAMEPAD_CONTROL_BIT(control) (1u << (unsigned)(control))
 
 typedef struct CivGamepadInput {
     SDL_Gamepad *handle;
@@ -51,6 +55,16 @@ int civ_gamepad_initialize(CivGamepadInput *input, const char *mapping_path);
 void civ_gamepad_shutdown(CivGamepadInput *input);
 uint16_t civ_gamepad_poll(CivGamepadInput *input,
                           const int bindings[CIV_GAMEPAD_BINDING_COUNT]);
+/* Updates SDL's gamepad state and reconnects if needed.  Call once per
+   host frame (paused or running) before reading controls. */
+void civ_gamepad_refresh(CivGamepadInput *input);
+/* SNES mask from the current state without refreshing; controls whose bit
+   is set in suppressed are ignored (they are in use by a launcher action). */
+uint16_t civ_gamepad_snes_mask(const CivGamepadInput *input,
+                               const int bindings[CIV_GAMEPAD_BINDING_COUNT],
+                               uint32_t suppressed);
+int civ_gamepad_control_pressed(const CivGamepadInput *input, int control);
+SDL_Gamepad *civ_gamepad_handle(const CivGamepadInput *input);
 int civ_gamepad_connected(const CivGamepadInput *input);
 const char *civ_gamepad_name(const CivGamepadInput *input);
 void civ_gamepad_default_bindings(int bindings[CIV_GAMEPAD_BINDING_COUNT]);

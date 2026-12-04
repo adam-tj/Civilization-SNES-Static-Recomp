@@ -16,6 +16,27 @@ extern "C" {
 #define CIV_LINUX_AUDIO_MAX_EXTRA_LATENCY_MS 40
 #define CIV_LINUX_AUDIO_DEVICE_CAPACITY 256u
 
+/* Launcher actions on the controller.  Each is a chord of up to two gamepad
+   controls (CivGamepadControl values, 0 = unused) that must be held
+   together. */
+enum {
+    CIV_LINUX_PAD_MENU = 0,       /* pause / open launcher menu, like Escape */
+    CIV_LINUX_PAD_MENU_ALT,       /* second binding for the same (Back+Start) */
+    CIV_LINUX_PAD_FAST_FORWARD,   /* hold, like Tab */
+    CIV_LINUX_PAD_QUICK_SAVE,     /* like key 1 */
+    CIV_LINUX_PAD_QUICK_LOAD,     /* like key 2 */
+    CIV_LINUX_PAD_ACTION_COUNT
+};
+#define CIV_LINUX_PAD_CHORD_SIZE 2
+
+/* Video backend; applied at startup (needs a launcher restart). */
+enum {
+    CIV_LINUX_BACKEND_AUTO = 0,  /* X11 (XWayland) on GNOME Wayland, else SDL's choice */
+    CIV_LINUX_BACKEND_WAYLAND,
+    CIV_LINUX_BACKEND_X11,
+    CIV_LINUX_BACKEND_COUNT
+};
+
 /* Binding order matches the Windows launcher:
    Up, Down, Left, Right, B, A, Y, X, L, R, Start, Select. */
 typedef struct CivLinuxSettings {
@@ -28,11 +49,13 @@ typedef struct CivLinuxSettings {
     int game_speed_percent;     /* 100, 150, 200 or 300 (60/90/120/180 Hz) */
     int fast_forward_percent;   /* speed while Tab is held: 200..800 */
     int widescreen;
+    int display_backend;        /* CIV_LINUX_BACKEND_* */
     int snapshot_slot;          /* 1..5 */
     int input_source;
     int welcome_shown;
     int key_bindings[CIV_LINUX_BINDING_COUNT];     /* SDL_Scancode values */
     int gamepad_bindings[CIV_LINUX_BINDING_COUNT]; /* CivGamepadControl */
+    int pad_actions[CIV_LINUX_PAD_ACTION_COUNT][CIV_LINUX_PAD_CHORD_SIZE];
     int audio_enabled;
     int audio_volume_percent;
     int audio_extra_latency_ms;
@@ -46,6 +69,10 @@ void civ_linux_settings_classic_keys(CivLinuxSettings *settings);
 /* Loads settings over defaults; returns 1 when the file existed. */
 int civ_linux_settings_load(CivLinuxSettings *settings, const char *path);
 int civ_linux_settings_save(const CivLinuxSettings *settings, const char *path);
+
+void civ_linux_settings_default_pad_actions(
+    int actions[CIV_LINUX_PAD_ACTION_COUNT][CIV_LINUX_PAD_CHORD_SIZE]);
+const char *civ_linux_pad_action_name(int action);
 
 uint16_t civ_linux_binding_mask(int action);
 const char *civ_linux_binding_action_name(int action);

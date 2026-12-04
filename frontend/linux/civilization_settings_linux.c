@@ -37,6 +37,33 @@ static int speed_allowed(int value, const int *allowed, int count) {
     return 0;
 }
 
+void civ_linux_settings_default_pad_actions(
+    int actions[CIV_LINUX_PAD_ACTION_COUNT][CIV_LINUX_PAD_CHORD_SIZE]) {
+    if (!actions) return;
+    memset(actions, 0, sizeof(int) * CIV_LINUX_PAD_ACTION_COUNT * CIV_LINUX_PAD_CHORD_SIZE);
+    actions[CIV_LINUX_PAD_MENU][0] = CIV_GAMEPAD_GUIDE;
+    actions[CIV_LINUX_PAD_MENU_ALT][0] = CIV_GAMEPAD_BACK;
+    actions[CIV_LINUX_PAD_MENU_ALT][1] = CIV_GAMEPAD_START;
+    actions[CIV_LINUX_PAD_FAST_FORWARD][0] = CIV_GAMEPAD_RIGHT_TRIGGER;
+    actions[CIV_LINUX_PAD_QUICK_SAVE][0] = CIV_GAMEPAD_LEFT_TRIGGER;
+    actions[CIV_LINUX_PAD_QUICK_SAVE][1] = CIV_GAMEPAD_DPAD_UP;
+    actions[CIV_LINUX_PAD_QUICK_LOAD][0] = CIV_GAMEPAD_LEFT_TRIGGER;
+    actions[CIV_LINUX_PAD_QUICK_LOAD][1] = CIV_GAMEPAD_DPAD_DOWN;
+}
+
+const char *civ_linux_pad_action_name(int action) {
+    static const char *const names[CIV_LINUX_PAD_ACTION_COUNT] = {
+        "Pause / launcher menu", "Pause / launcher menu (alternative)",
+        "Fast-forward (hold)", "Save current snapshot", "Load current snapshot"
+    };
+    if (action < 0 || action >= CIV_LINUX_PAD_ACTION_COUNT) return "";
+    return names[action];
+}
+
+static const char *const g_pad_action_keys[CIV_LINUX_PAD_ACTION_COUNT] = {
+    "PadMenu", "PadMenuAlt", "PadFastForward", "PadQuickSave", "PadQuickLoad"
+};
+
 uint16_t civ_linux_binding_mask(int action) {
     if (action < 0 || action >= CIV_LINUX_BINDING_COUNT) return 0u;
     return g_binding_masks[action];
@@ -70,6 +97,7 @@ void civ_linux_settings_defaults(CivLinuxSettings *s) {
     s->key_bindings[10] = SDL_SCANCODE_G;
     s->key_bindings[11] = SDL_SCANCODE_T;
     civ_gamepad_default_bindings(s->gamepad_bindings);
+    civ_linux_settings_default_pad_actions(s->pad_actions);
     s->audio_enabled = 1;
     s->audio_volume_percent = 50;
     s->audio_extra_latency_ms = 0;
@@ -164,6 +192,11 @@ static void apply_value(CivLinuxSettings *s, const char *section,
         else if (strcmp(key, "WelcomeShown") == 0) parse_bool(value, &s->welcome_shown);
     } else if (strcmp(section, "Display") == 0) {
         if (strcmp(key, "Widescreen") == 0) parse_bool(value, &s->widescreen);
+        else if (strcmp(key, "Backend") == 0) {
+            if (strcmp(value, "auto") == 0) s->display_backend = CIV_LINUX_BACKEND_AUTO;
+            else if (strcmp(value, "wayland") == 0) s->display_backend = CIV_LINUX_BACKEND_WAYLAND;
+            else if (strcmp(value, "x11") == 0) s->display_backend = CIV_LINUX_BACKEND_X11;
+        }
     } else if (strcmp(section, "Input") == 0) {
         if (strcmp(key, "Source") == 0) {
             int source;
@@ -176,6 +209,29 @@ static void apply_value(CivLinuxSettings *s, const char *section,
             s->key_bindings[index] = (int)code;
         } else if ((index = binding_index(key, "GamepadAction")) >= 0) {
             (void)parse_int(value, &s->gamepad_bindings[index]);
+        } else {
+            /* PadMenu=21, PadMenuAlt=18+17, PadQuickSave=0 (unbound). */
+            int action;
+            for (action = 0; action < CIV_LINUX_PAD_ACTION_COUNT; ++action) {
+                char first[32];
+                const char *plus;
+                int a = 0;
+                int b = 0;
+                if (strcmp(key, g_pad_action_keys[action]) != 0) continue;
+                plus = strchr(value, '+');
+                if (plus) {
+                    size_t length = (size_t)(plus - value);
+                    if (length >= sizeof(first)) break;
+                    memcpy(first, value, length);
+                    first[length] = '\0';
+                    if (!parse_int(trim(first), &a) || !parse_int(plus + 1, &b)) break;
+                } else if (!parse_int(value, &a)) {
+                    break;
+                }
+                s->pad_actions[action][0] = a;
+                s->pad_actions[action][1] = b;
+                break;
+            }
         }
     } else if (strcmp(section, "Audio") == 0) {
         if (strcmp(key, "Enabled") == 0) parse_bool(value, &s->audio_enabled);
@@ -194,6 +250,8 @@ static void sanitize(CivLinuxSettings *s) {
     int index;
     civ_linux_settings_defaults(&defaults);
     if (s->integer_scale < 0 || s->integer_scale > 4) s->integer_scale = 0;
+    if (s->display_backend < 0 || s->display_backend >= CIV_LINUX_BACKEND_COUNT)
+        s->display_backend = CIV_LINUX_BACKEND_AUTO;
     if (!speed_allowed(s->game_speed_percent, civ_linux_game_speeds,
                        CIV_LINUX_GAME_SPEED_COUNT))
         s->game_speed_percent = defaults.game_speed_percent;
@@ -209,6 +267,17 @@ static void sanitize(CivLinuxSettings *s) {
         s->audio_extra_latency_ms = CIV_LINUX_AUDIO_MAX_EXTRA_LATENCY_MS;
     if (!civ_linux_key_bindings_valid(s->key_bindings))
         memcpy(s->key_bindings, defaults.key_bindings, sizeof(s->key_bindings));
+    for (index = 0; index < CIV_LINUX_PAD_ACTION_COUNT; ++index) {
+        int n;
+        for (n = 0; n < CIV_LINUX_PAD_CHORD_SIZE; ++n)
+            if (s->pad_actions[index][n] < 0 ||
+                s->pad_actions[index][n] > CIV_GAMEPAD_CONTROL_LAST)
+                s->pad_actions[index][n] = 0;
+        if (!s->pad_actions[index][0] && s->pad_actions[index][1]) {
+            s->pad_actions[index][0] = s->pad_actions[index][1];
+            s->pad_actions[index][1] = 0;
+        }
+    }
     for (index = 0; index < CIV_LINUX_BINDING_COUNT; ++index) {
         if (s->gamepad_bindings[index] < CIV_GAMEPAD_DPAD_UP ||
             s->gamepad_bindings[index] > CIV_GAMEPAD_CONTROL_LAST) {
@@ -314,6 +383,10 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
     append(&buffer, "WelcomeShown=%d\n", s->welcome_shown);
     append(&buffer, "\n[Display]\n");
     append(&buffer, "Widescreen=%d\n", s->widescreen);
+    append(&buffer, "Backend=%s\n",
+           s->display_backend == CIV_LINUX_BACKEND_WAYLAND ? "wayland"
+           : s->display_backend == CIV_LINUX_BACKEND_X11   ? "x11"
+                                                           : "auto");
     append(&buffer, "\n[Input]\n");
     append(&buffer, "Source=%d\n", s->input_source);
     for (index = 0; index < CIV_LINUX_BINDING_COUNT; ++index)
@@ -321,6 +394,13 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
                SDL_GetScancodeName((SDL_Scancode)s->key_bindings[index]));
     for (index = 0; index < CIV_LINUX_BINDING_COUNT; ++index)
         append(&buffer, "GamepadAction%d=%d\n", index, s->gamepad_bindings[index]);
+    for (index = 0; index < CIV_LINUX_PAD_ACTION_COUNT; ++index) {
+        if (s->pad_actions[index][1])
+            append(&buffer, "%s=%d+%d\n", g_pad_action_keys[index],
+                   s->pad_actions[index][0], s->pad_actions[index][1]);
+        else
+            append(&buffer, "%s=%d\n", g_pad_action_keys[index], s->pad_actions[index][0]);
+    }
     append(&buffer, "\n[Audio]\n");
     append(&buffer, "Enabled=%d\n", s->audio_enabled);
     append(&buffer, "VolumePercent=%d\n", s->audio_volume_percent);
