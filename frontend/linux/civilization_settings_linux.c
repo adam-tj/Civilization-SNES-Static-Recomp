@@ -81,6 +81,7 @@ void civ_linux_settings_defaults(CivLinuxSettings *s) {
     s->game_speed_percent = 100;
     s->fast_forward_percent = 400;
     s->widescreen = 1;
+    s->skip_intro = 1;
     s->snapshot_slot = 1;
     s->input_source = CIV_LINUX_INPUT_SOURCE_KEYBOARD;
     /* Same physical layout as the Windows launcher's defaults. */
@@ -183,6 +184,7 @@ static void apply_value(CivLinuxSettings *s, const char *section,
         if (strcmp(key, "IntegerScale") == 0) (void)parse_int(value, &s->integer_scale);
         else if (strcmp(key, "PauseOnFocusLoss") == 0) parse_bool(value, &s->pause_on_focus_loss);
         else if (strcmp(key, "AutoRunOnLoad") == 0) parse_bool(value, &s->auto_run_on_load);
+        else if (strcmp(key, "SkipIntro") == 0) parse_bool(value, &s->skip_intro);
         else if (strcmp(key, "FullScreenOnPlay") == 0) parse_bool(value, &s->fullscreen_on_play);
         else if (strcmp(key, "ShowFpsCounter") == 0) parse_bool(value, &s->show_fps_counter);
         else if (strcmp(key, "NtscFrameLock") == 0) parse_bool(value, &s->ntsc_frame_lock);
@@ -374,6 +376,7 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
     append(&buffer, "IntegerScale=%d\n", s->integer_scale);
     append(&buffer, "PauseOnFocusLoss=%d\n", s->pause_on_focus_loss);
     append(&buffer, "AutoRunOnLoad=%d\n", s->auto_run_on_load);
+    append(&buffer, "SkipIntro=%d\n", s->skip_intro);
     append(&buffer, "FullScreenOnPlay=%d\n", s->fullscreen_on_play);
     append(&buffer, "ShowFpsCounter=%d\n", s->show_fps_counter);
     append(&buffer, "NtscFrameLock=%d\n", s->ntsc_frame_lock);

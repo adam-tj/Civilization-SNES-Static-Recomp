@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     civ_linux_settings_defaults(&original);
     CHECK(original.ntsc_frame_lock == 1);
     CHECK(original.widescreen == 1);
+    CHECK(original.skip_intro == 1);
     CHECK(original.snapshot_slot == 1);
     CHECK(original.game_speed_percent == 100);
     CHECK(original.fast_forward_percent == 400);
@@ -55,6 +56,7 @@ int main(int argc, char **argv) {
     original.integer_scale = 3;
     original.pause_on_focus_loss = 1;
     original.auto_run_on_load = 1;
+    original.skip_intro = 0;
     original.fullscreen_on_play = 1;
     original.show_fps_counter = 1;
     original.ntsc_frame_lock = 0;

@@ -400,6 +400,18 @@ if(DEFINED CIVILIZATION_TEST_ROM AND EXISTS "${CIVILIZATION_TEST_ROM}")
         COMMAND civilization-v35-screenshot-diagnostic-selftest
                 "${CIVILIZATION_TEST_ROM}"
                 "${CMAKE_CURRENT_BINARY_DIR}/v35-screenshot-static-log.txt")
+
+    # Linux launcher "Skip the KOEI logo and intro" frame schedule.
+    add_executable(civilization-linux-intro-skip-selftest
+        tests/test_linux_intro_skip.c
+        frontend/windows/civilization_app_core.c)
+    target_include_directories(civilization-linux-intro-skip-selftest PRIVATE
+        frontend/common frontend/linux frontend/windows static-recomp/include)
+    target_link_libraries(civilization-linux-intro-skip-selftest PRIVATE
+        civilization-frontend-common)
+    civ_apply_warnings(civilization-linux-intro-skip-selftest)
+    add_test(NAME linux-intro-skip-schedule
+        COMMAND civilization-linux-intro-skip-selftest "${CIVILIZATION_TEST_ROM}")
     add_test(NAME v33-rom-inspection
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/rom/inspect_civilization_rom.py"
                 "${CIVILIZATION_TEST_ROM}" --expect)

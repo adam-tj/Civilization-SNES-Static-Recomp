@@ -17,6 +17,7 @@ extern "C" {
 #include "civilization_audio_sdl.h"
 #include "civilization_gamepad_sdl.h"
 #include "civilization_input_latch.h"
+#include "civilization_intro_skip.h"
 #include "civilization_paths_linux.h"
 #include "civilization_settings_linux.h"
 }
@@ -106,6 +107,8 @@ struct App {
     bool fast_forward_held = false;
     bool fast_forward_key = false;   // Tab
     bool fast_forward_pad = false;   // controller launcher action
+    bool intro_skip_active = false;  // running the boot sequence unseen
+    bool intro_audio_muted = false;  // dropping the skipped intro's sound tail
 
     // Controller launcher actions and menu navigation.
     bool pad_action_active[CIV_LINUX_PAD_ACTION_COUNT] = {};
@@ -328,7 +331,7 @@ bool open_audio() {
         return false;
     }
     civ_sdl_audio_set_speed(&g.audio, g.active_speed_percent / 100.0);
-    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held);
+    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held || g.intro_audio_muted);
     return true;
 }
 
@@ -343,7 +346,7 @@ void apply_speed() {
         g.fps_window_start_ns = 0u;
     }
     civ_sdl_audio_set_speed(&g.audio, speed / 100.0);
-    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held);
+    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held || g.intro_audio_muted);
     update_window_title();
 }
 
@@ -546,6 +549,19 @@ void stop_game_on_core_failure() {
     open_dialog(Dialog::Failure, nullptr);
 }
 
+void set_intro_audio_muted(bool muted) {
+    g.intro_audio_muted = muted;
+    civ_sdl_audio_set_muted(&g.audio, g.fast_forward_held || g.intro_audio_muted);
+}
+
+// Skip intro (schedule in civilization_intro_skip.h): only from a cold boot.
+// The game stays muted past the hand-back until the title music starts.
+void begin_intro_skip() {
+    g.intro_skip_active = g.game && g.settings.skip_intro &&
+                          civilization_recomp_current_frame(g.game) == 0u;
+    set_intro_audio_muted(g.intro_skip_active);
+}
+
 void reset_game() {
     if (!g.game) return;
     (void)flush_battery_sram(true);
@@ -562,6 +578,7 @@ void reset_game() {
     g.loaded_snapshot_slot = -1;
     reset_frame_statistics();
     g.frame_dirty = true;
+    begin_intro_skip();
     set_status("ROM returned to the real cold-reset frame.");
     play_game();
 }
@@ -659,6 +676,7 @@ void service_loader() {
     g.game = game;
     g.loaded_snapshot_slot = -1;
     g.sram_last_flush_frame = 0u;
+    begin_intro_skip();
     reset_frame_statistics();
     g.paused = true;
     civ_input_latch_reset(&g.keys);
@@ -831,6 +849,8 @@ bool load_snapshot_slot(int slot) {
     }
     (void)civilization_recomp_audio_discard(g.game);
     civ_sdl_audio_clear(&g.audio);
+    g.intro_skip_active = false;
+    set_intro_audio_muted(false);
     g.loaded_snapshot_slot = slot;
     reset_frame_statistics();
     g.frame_dirty = true;
@@ -1196,6 +1216,10 @@ bool advance_one_frame() {
     if (!g.game) return true;
     CivilizationRecompFrameResult result{};
     uint16_t input = current_gameplay_input();
+    // Unmute before running the frame whose audio starts the title music.
+    if (g.intro_audio_muted &&
+        civilization_recomp_current_frame(g.game) + 1u >= CIV_INTRO_SKIP_AUDIO_FRAME)
+        set_intro_audio_muted(false);
     if (!civilization_recomp_advance_streamed(g.game, input, 1u,
                                               pump_audio_during_render,
                                               &g.audio, &result)) {
@@ -1213,6 +1237,38 @@ bool advance_one_frame() {
         return true;
     }
     g.frame_dirty = true;
+    return true;
+}
+
+void render();
+
+// Runs the next chunk of an intro skip (about 12 ms of unrendered frames, so
+// the window stays responsive) and presents a black screen. Returns false
+// when no skip is in progress.
+bool service_intro_skip() {
+    if (!g.intro_skip_active) return false;
+    const uint64_t deadline = SDL_GetTicksNS() + 12000000ull;
+    uint32_t frame = civilization_recomp_current_frame(g.game);
+    while (frame < CIV_INTRO_SKIP_END_FRAME && SDL_GetTicksNS() < deadline) {
+        CivilizationRecompFrameResult result{};
+        if (!civilization_recomp_advance_headless(
+                g.game, civ_intro_skip_input(frame), 1u, &result)) {
+            g.intro_skip_active = false;
+            stop_game_on_core_failure();
+            render();
+            return true;
+        }
+        (void)civilization_recomp_audio_discard(g.game);
+        frame = civilization_recomp_current_frame(g.game);
+    }
+    if (frame >= CIV_INTRO_SKIP_END_FRAME) {
+        // Normal play resumes; nothing pressed during the skip carries over.
+        g.intro_skip_active = false;
+        civ_sdl_audio_clear(&g.audio);
+        civ_input_latch_reset(&g.keys);
+        reset_pacing_clock();
+    }
+    render();
     return true;
 }
 
@@ -1352,6 +1408,10 @@ void draw_settings_dialog() {
     if (ImGui::Checkbox("Pause when the window loses focus", &value)) g.edit.pause_on_focus_loss = value;
     value = g.edit.auto_run_on_load != 0;
     if (ImGui::Checkbox("Auto-run the ROM at startup", &value)) g.edit.auto_run_on_load = value;
+    value = g.edit.skip_intro != 0;
+    if (ImGui::Checkbox("Skip the KOEI logo and intro", &value)) g.edit.skip_intro = value;
+    ImGui::SetItemTooltip("On start and reset, runs the boot sequence unseen and presses\n"
+                          "Start for you, so the game opens at the title menu.");
     ImGui::Spacing();
     if (dialog_button("Apply")) {
         int widescreen = g.edit.widescreen;
@@ -1367,6 +1427,7 @@ void draw_settings_dialog() {
         g.settings.show_fps_counter = g.edit.show_fps_counter;
         g.settings.pause_on_focus_loss = g.edit.pause_on_focus_loss;
         g.settings.auto_run_on_load = g.edit.auto_run_on_load;
+        g.settings.skip_intro = g.edit.skip_intro;
         save_settings();
         if (widescreen != g.settings.widescreen) set_widescreen(widescreen != 0);
         else set_status("Settings changed and saved.");
@@ -1926,7 +1987,9 @@ void draw_start_panel() {
 }
 
 void draw_game(float top, float bottom) {
-    if (!g.game) return;
+    // While the intro is skipped the window stays black (the texture may
+    // still hold the frame from before a reset).
+    if (!g.game || g.intro_skip_active) return;
     uint32_t frame_width = civilization_recomp_frame_width(g.game);
     const uint32_t *pixels = civilization_recomp_frame_bgra(g.game);
     if (!pixels || frame_width == 0u ||
@@ -2055,6 +2118,7 @@ void run_frame_loop_iteration() {
         render();
         return;
     }
+    if (service_intro_skip()) return;
 
     // Fast-forward mutes audio, so it cannot be the throttle: always pace it
     // with the (speed-scaled) frame clock.
