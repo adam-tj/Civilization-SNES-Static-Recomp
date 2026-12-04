@@ -72,7 +72,10 @@ Guide or Back+Start pauses and shows the pause panel, holding the right
 trigger fast-forwards, left trigger + D-pad Up/Down saves/loads the current
 snapshot slot. In all launcher menus the D-pad or left stick moves, A selects
 and B goes back (B on the pause panel resumes). Controls held for a launcher
-action are not passed to the game.
+action are not passed to the game. The launcher follows the device you used
+last: after a controller press it shows the pause panel (every command as
+large buttons) instead of the menu bar; a key press or mouse use brings the
+menu bar back.
 | Ctrl+O / Ctrl+Q | Open a ROM / Quit |
 
 Default SNES keys: arrows, D = B, F = A, A = Y, S = X, E = L, R = R, G = Start,

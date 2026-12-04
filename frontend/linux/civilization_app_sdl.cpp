@@ -111,6 +111,10 @@ struct App {
     uint32_t pad_suppressed = 0u;    // controls in use by an action, hidden from the game
     SDL_Gamepad *imgui_gamepad = nullptr;
     bool pause_panel_visible = false;
+    // Last device used for the launcher UI: the controller gets the pause
+    // panel, keyboard/mouse get the menu bar.
+    bool ui_gamepad = false;
+    uint32_t previous_pad_controls = 0u;
     int capture_chord_action = -1;   // Controls: capturing a launcher-action chord
     int capture_chord[CIV_LINUX_PAD_CHORD_SIZE] = {};
     int capture_chord_count = 0;
@@ -1070,7 +1074,14 @@ void handle_event(const SDL_Event &event) {
                 pause_game("Paused because the window lost focus.");
             break;
         case SDL_EVENT_KEY_DOWN:
+            g.ui_gamepad = false;
             on_key_down(event.key);
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_WHEEL:
+            // Relative motion while the pointer is hidden in play is ignored.
+            if (g.paused || !g.game) g.ui_gamepad = false;
             break;
         case SDL_EVENT_KEY_UP:
             on_key_up(event.key);
@@ -1136,6 +1147,8 @@ void service_gamepad() {
     else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
 
     const uint32_t pressed = pressed_gamepad_controls();
+    if (pressed & ~g.previous_pad_controls) g.ui_gamepad = true;
+    g.previous_pad_controls = pressed;
     g.pad_suppressed &= pressed;
     for (int action = 0; action < CIV_LINUX_PAD_ACTION_COUNT; ++action) {
         const uint32_t bits = chord_bits(g.settings.pad_actions[action]);
@@ -1773,11 +1786,31 @@ float draw_status_bar() {
     return height;
 }
 
-// Paused with a game loaded: large buttons for the common launcher commands,
-// focused on appearance so a controller (D-pad + A) can use them directly.
+// Settings toggles and Help, shared by the pause panel and the controller
+// start screen so every menu-bar command is reachable without it.
+void draw_panel_common_buttons(const ImVec2 &size) {
+    ImGui::SeparatorText("Settings");
+    if (ImGui::Button("Settings...", size)) open_dialog(Dialog::Settings, nullptr);
+    if (ImGui::Button("Controller bindings...", size)) open_dialog(Dialog::Controls, nullptr);
+    if (ImGui::Button("Audio settings...", size)) open_dialog(Dialog::Audio, nullptr);
+    if (ImGui::Button(g.settings.fullscreen_on_play ? "Full screen when playing: On"
+                                                    : "Full screen when playing: Off",
+                      size))
+        toggle_fullscreen_setting();
+    if (ImGui::Button(g.settings.widescreen ? "Widescreen map: On" : "Widescreen map: Off",
+                      size))
+        set_widescreen(!g.settings.widescreen);
+    ImGui::SeparatorText("Help");
+    if (ImGui::Button("Welcome and shortcuts", size)) open_dialog(Dialog::Welcome, nullptr);
+    if (ImGui::Button("About", size)) open_dialog(Dialog::About, nullptr);
+    if (ImGui::Button("Quit", size)) g.quit = true;
+}
+
+// Paused with a game loaded and the controller in use: every launcher
+// command as large buttons, focused on appearance (D-pad + A, B resumes).
 void draw_pause_panel() {
-    const bool visible = g.game && g.paused && g.dialog == Dialog::None &&
-                         !g.loading.load();
+    const bool visible = g.ui_gamepad && g.game && g.paused &&
+                         g.dialog == Dialog::None && !g.loading.load();
     const bool appearing = visible && !g.pause_panel_visible;
     g.pause_panel_visible = visible;
     if (!visible) return;
@@ -1794,14 +1827,14 @@ void draw_pause_panel() {
     const ImVec2 size(240.0f * g.ui_scale, 0.0f);
     if (appearing) ImGui::SetKeyboardFocusHere();
     if (ImGui::Button("Resume", size)) play_game();
+    ImGui::SeparatorText("Game");
     if (ImGui::Button("Save snapshot...", size)) show_snapshot_window(true);
     if (ImGui::Button("Load snapshot...", size)) show_snapshot_window(false);
-    if (ImGui::Button("Settings...", size)) open_dialog(Dialog::Settings, nullptr);
-    if (ImGui::Button("Controller bindings...", size)) open_dialog(Dialog::Controls, nullptr);
-    if (ImGui::Button("Audio settings...", size)) open_dialog(Dialog::Audio, nullptr);
+    if (ImGui::Button("Capture game frame", size)) capture_core_screenshot();
     if (ImGui::Button("Reset ROM", size)) reset_game();
-    if (ImGui::Button("Quit", size)) g.quit = true;
-    ImGui::TextDisabled("Controller: D-pad, A select, B resume");
+    if (ImGui::Button("Open another ROM...", size)) browse_for_rom();
+    draw_panel_common_buttons(size);
+    ImGui::TextDisabled("D-pad move, A select, B resume");
     ImGui::End();
 }
 
@@ -1837,6 +1870,7 @@ void draw_start_panel() {
             ImGui::SameLine();
         }
         if (dialog_button("Open ROM...")) browse_for_rom();
+        if (g.ui_gamepad) draw_panel_common_buttons(ImVec2(-FLT_MIN, 0.0f));
     }
     ImGui::PopTextWrapPos();
     ImGui::End();
@@ -1920,7 +1954,8 @@ void render() {
     float bottom = 0.0f;
     const bool ui = g.paused || !g.game;
     if (ui) {
-        top = draw_main_menu();
+        // Menu bar for keyboard/mouse; the controller uses the panels.
+        if (!g.ui_gamepad) top = draw_main_menu();
         bottom = draw_status_bar();
         draw_start_panel();
         draw_pause_panel();
