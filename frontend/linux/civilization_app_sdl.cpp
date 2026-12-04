@@ -1707,6 +1707,12 @@ void draw_dialogs() {
     }
 }
 
+void open_rom_path_dialog() {
+    std::snprintf(g.rom_path_input, sizeof(g.rom_path_input), "%s",
+                  g.rom_path.empty() ? g.paths.rom_directory : g.rom_path.c_str());
+    open_dialog(Dialog::RomPath, nullptr);
+}
+
 float draw_main_menu() {
     float height = 0.0f;
     bool loading = g.loading.load();
@@ -1715,11 +1721,8 @@ float draw_main_menu() {
     height = ImGui::GetWindowSize().y;
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("Open ROM...", "Ctrl+O", false, idle)) browse_for_rom();
-        if (ImGui::MenuItem("Open ROM by path...", nullptr, false, idle)) {
-            std::snprintf(g.rom_path_input, sizeof(g.rom_path_input), "%s",
-                          g.rom_path.empty() ? g.paths.rom_directory : g.rom_path.c_str());
-            open_dialog(Dialog::RomPath, nullptr);
-        }
+        if (ImGui::MenuItem("Open ROM by path...", nullptr, false, idle))
+            open_rom_path_dialog();
         if (ImGui::MenuItem("Run", "F7", false, idle && !g.game && !g.rom_path.empty()))
             start_rom_load(true);
         if (ImGui::MenuItem(g.paused ? "Play" : "Pause", "Escape", false, idle && g.game))
@@ -1804,6 +1807,15 @@ void draw_panel_common_buttons(const ImVec2 &size) {
     if (ImGui::Button(g.settings.widescreen ? "Widescreen map: On" : "Widescreen map: Off",
                       size))
         set_widescreen(!g.settings.widescreen);
+    if (ImGui::Button(g.settings.auto_run_on_load ? "Auto-run at startup: On"
+                                                  : "Auto-run at startup: Off",
+                      size)) {
+        g.settings.auto_run_on_load = !g.settings.auto_run_on_load;
+        save_settings();
+        set_status(g.settings.auto_run_on_load
+                       ? "Auto-Run enabled for the next launch."
+                       : "Auto-Run disabled. Found ROMs will wait for Run.");
+    }
     ImGui::SeparatorText("Help");
     if (ImGui::Button("Welcome and shortcuts", size)) open_dialog(Dialog::Welcome, nullptr);
     if (ImGui::Button("About", size)) open_dialog(Dialog::About, nullptr);
@@ -1832,11 +1844,18 @@ void draw_pause_panel() {
     if (appearing) ImGui::SetKeyboardFocusHere();
     if (ImGui::Button("Resume", size)) play_game();
     ImGui::SeparatorText("Game");
+    const std::string save_current =
+        format("Save to current slot (%d)", g.settings.snapshot_slot);
+    const std::string load_current =
+        format("Load from current slot (%d)", g.settings.snapshot_slot);
+    if (ImGui::Button(save_current.c_str(), size)) save_current_snapshot();
+    if (ImGui::Button(load_current.c_str(), size)) load_current_snapshot();
     if (ImGui::Button("Save snapshot...", size)) show_snapshot_window(true);
     if (ImGui::Button("Load snapshot...", size)) show_snapshot_window(false);
     if (ImGui::Button("Capture game frame", size)) capture_core_screenshot();
     if (ImGui::Button("Reset ROM", size)) reset_game();
     if (ImGui::Button("Open another ROM...", size)) browse_for_rom();
+    if (ImGui::Button("Open ROM by path...", size)) open_rom_path_dialog();
     draw_panel_common_buttons(size);
     ImGui::TextDisabled("D-pad move, A select, B resume");
     ImGui::End();
@@ -1874,7 +1893,11 @@ void draw_start_panel() {
             ImGui::SameLine();
         }
         if (dialog_button("Open ROM...")) browse_for_rom();
-        if (g.ui_gamepad) draw_panel_common_buttons(ImVec2(-FLT_MIN, 0.0f));
+        if (g.ui_gamepad) {
+            if (ImGui::Button("Open ROM by path...", ImVec2(-FLT_MIN, 0.0f)))
+                open_rom_path_dialog();
+            draw_panel_common_buttons(ImVec2(-FLT_MIN, 0.0f));
+        }
     }
     ImGui::PopTextWrapPos();
     ImGui::End();
