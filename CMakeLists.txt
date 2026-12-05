@@ -143,6 +143,7 @@ if(CIVILIZATION_BUILD_LINUX_FRONTEND)
         frontend/linux/civilization_audio_sdl.c
         frontend/linux/civilization_gamepad_sdl.c
         frontend/linux/civilization_paths_linux.c
+        frontend/linux/civilization_save_games.c
         frontend/linux/civilization_settings_linux.c
         frontend/windows/civilization_app_core.c)
     target_include_directories(civilization-launcher-linux PRIVATE
@@ -204,6 +205,17 @@ if(CIVILIZATION_BUILD_LINUX_FRONTEND)
     add_test(NAME linux-settings-round-trip
         COMMAND civilization-linux-settings-selftest
                 "${CMAKE_CURRENT_BINARY_DIR}/linux-settings-selftest")
+
+    add_executable(civilization-linux-save-games-selftest
+        tests/test_linux_save_games.c
+        frontend/linux/civilization_save_games.c
+        frontend/linux/civilization_paths_linux.c)
+    target_include_directories(civilization-linux-save-games-selftest PRIVATE frontend/linux)
+    target_link_libraries(civilization-linux-save-games-selftest PRIVATE SDL3::SDL3)
+    civ_apply_warnings(civilization-linux-save-games-selftest)
+    add_test(NAME linux-save-game-backups
+        COMMAND civilization-linux-save-games-selftest
+                "${CMAKE_CURRENT_BINARY_DIR}/linux-save-games-selftest")
 
     # Starts the real launcher headlessly (SDL offscreen video, dummy audio),
     # opens the Controls dialog, renders 30 frames and saves the last one.

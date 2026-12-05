@@ -15,6 +15,7 @@ extern "C" {
 #define CIV_LINUX_SNAPSHOT_SLOTS 5
 #define CIV_LINUX_AUDIO_MAX_EXTRA_LATENCY_MS 40
 #define CIV_LINUX_AUDIO_DEVICE_CAPACITY 256u
+#define CIV_LINUX_SAVE_NAME_CAPACITY 64u  /* = CIV_SAVE_GAMES_NAME_CAPACITY */
 
 /* Launcher actions on the controller.  Each is a chord of up to two gamepad
    controls (CivGamepadControl values, 0 = unused) that must be held
@@ -68,6 +69,9 @@ typedef struct CivLinuxSettings {
     int audio_extra_latency_ms;
     char audio_device[CIV_LINUX_AUDIO_DEVICE_CAPACITY]; /* "" = default */
     char rom_path[CIV_LINUX_PATH_CAPACITY];
+    /* Named save (Saves/Named/<name>.srm) that in-game saves keep up to
+       date; "" = none. */
+    char active_save_name[CIV_LINUX_SAVE_NAME_CAPACITY];
 } CivLinuxSettings;
 
 void civ_linux_settings_defaults(CivLinuxSettings *settings);
