@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Generate the Linux launcher's application icon (original pixel art).
+
+A 32x32 pixel-art "CI" (C for Civilization, I for the first one) in shaded
+gold with a dark outline, on a starry deep-blue tile. Writes:
+  frontend/linux/icons/civilization-snes-recomp.svg      (scalable)
+  frontend/linux/icons/civilization-snes-recomp-N.png    (N = 32, 64, 128, 256)
+  frontend/linux/civilization_app_icon.h                 (window icon pixels)
+Only the Python standard library is used. Run from anywhere:
+  python3 tools/packaging/make_linux_icon.py
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import struct
+import zlib
+
+SIZE = 32
+ROOT = Path(__file__).resolve().parents[2]
+ICON_DIR = ROOT / "frontend" / "linux" / "icons"
+HEADER = ROOT / "frontend" / "linux" / "civilization_app_icon.h"
+NAME = "civilization-snes-recomp"
+
+LETTER_C = """
+....XXXXXXX.
+..XXXXXXXXXX
+.XXXX....XXX
+.XXX.....XXX
+XXXX.....XXX
+XXXX......X.
+XXXX........
+XXXX........
+XXXX........
+XXXX........
+XXXX........
+XXXX........
+XXXX........
+XXXX........
+XXXX......X.
+XXXX......XX
+.XXX.....XX.
+.XXXX...XXX.
+..XXXXXXXX..
+....XXXXX...
+"""
+
+LETTER_I = """
+XXXXXXXX
+.XXXXXX.
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+..XXXX..
+.XXXXXX.
+XXXXXXXX
+"""
+
+STARS = {(4, 4), (26, 3), (9, 28), (22, 29), (26, 28), (15, 2), (2, 17), (29, 13), (13, 29)}
+
+
+def place(mask: set[tuple[int, int]], letter: str, ox: int, oy: int) -> None:
+    for y, row in enumerate(letter.strip().splitlines()):
+        for x, cell in enumerate(row):
+            if cell == "X":
+                mask.add((ox + x, oy + y))
+
+
+def pixels() -> list[list[str | None]]:
+    """Colour (#rrggbb) of every pixel, None = transparent."""
+    letters: set[tuple[int, int]] = set()
+    place(letters, LETTER_C, 5, 6)
+    place(letters, LETTER_I, 20, 6)
+    grid: list[list[str | None]] = []
+    for y in range(SIZE):
+        row: list[str | None] = []
+        for x in range(SIZE):
+            colour = None
+            tile = 1 <= x <= 30 and 1 <= y <= 30 and not (x in (1, 30) and y in (1, 30))
+            if (x, y) in letters:
+                # Shaded gold, pale at the top to bronze at the bottom.
+                colour = ("#f3d27a" if y <= 10 else "#d9a640" if y <= 15
+                          else "#b9822a" if y <= 21 else "#8f5f1c")
+                if y <= 7 and (x + y) % 7 == 0:
+                    colour = "#fff1c0"  # sparkle
+            elif any((x + dx, y + dy) in letters for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                colour = "#1a1008"  # outline
+            elif tile:
+                colour = "#14204a" if y < 16 else "#101a3c"
+                if (x, y) in STARS:
+                    colour = "#c8d4ff"
+                if x in (1, 30) or y in (1, 30):
+                    colour = "#0a1130"  # tile edge
+            row.append(colour)
+        grid.append(row)
+    return grid
+
+
+def rgba(colour: str | None) -> tuple[int, int, int, int]:
+    if colour is None:
+        return (0, 0, 0, 0)
+    return (int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16), 255)
+
+
+def write_svg(grid: list[list[str | None]], path: Path) -> None:
+    lines = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" '
+             'width="256" height="256" shape-rendering="crispEdges">']
+    for y, row in enumerate(grid):
+        x = 0
+        while x < SIZE:  # merge horizontal runs of one colour
+            colour = row[x]
+            run = 1
+            while x + run < SIZE and row[x + run] == colour:
+                run += 1
+            if colour is not None:
+                lines.append(f'<rect x="{x}" y="{y}" width="{run}" height="1" fill="{colour}"/>')
+            x += run
+    lines.append("</svg>")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_png(grid: list[list[str | None]], scale: int, path: Path) -> None:
+    """Nearest-neighbour scaled RGBA PNG (keeps the pixels sharp)."""
+    size = SIZE * scale
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)  # filter: none
+        for x in range(size):
+            raw.extend(rgba(grid[y // scale][x // scale]))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data +
+                struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n" +
+           chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
+           chunk(b"IEND", b""))
+    path.write_bytes(png)
+
+
+def write_header(grid: list[list[str | None]], path: Path) -> None:
+    values = []
+    for row in grid:
+        for colour in row:
+            r, g, b, a = rgba(colour)
+            values.append(f"0x{a:02X}{r:02X}{g:02X}{b:02X}u")
+    body = ",\n".join("    " + ", ".join(values[i:i + 8]) for i in range(0, len(values), 8))
+    path.write_text(
+        "/* Generated by tools/packaging/make_linux_icon.py - do not edit. */\n"
+        "#ifndef CIVILIZATION_APP_ICON_H\n#define CIVILIZATION_APP_ICON_H\n\n"
+        "#include <stdint.h>\n\n"
+        "#define CIV_APP_ICON_SIZE 32\n\n"
+        "/* 32x32 window icon, ARGB8888, rows top to bottom. */\n"
+        "static const uint32_t civ_app_icon_argb[CIV_APP_ICON_SIZE * CIV_APP_ICON_SIZE] = {\n"
+        f"{body}\n}};\n\n#endif\n",
+        encoding="utf-8")
+
+
+def main() -> int:
+    grid = pixels()
+    ICON_DIR.mkdir(parents=True, exist_ok=True)
+    write_svg(grid, ICON_DIR / f"{NAME}.svg")
+    for size in (32, 64, 128, 256):
+        write_png(grid, size // SIZE, ICON_DIR / f"{NAME}-{size}.png")
+    write_header(grid, HEADER)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
