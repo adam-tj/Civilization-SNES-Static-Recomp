@@ -433,6 +433,33 @@ bool load_battery_sram(CivilizationRecomp *game, std::string &error) {
     return true;
 }
 
+static_assert(CIV_LINUX_SAVE_NAME_CAPACITY == CIV_SAVE_GAMES_NAME_CAPACITY,
+              "the active save name must fit a save name");
+
+// The named save that in-game saves keep up to date ("" = none).
+void set_active_named_save(const char *name) {
+    std::snprintf(g.settings.active_save_name, sizeof(g.settings.active_save_name), "%s",
+                  name ? name : "");
+    save_settings();
+}
+
+// After the cartridge save is written: update the active named save too,
+// so it behaves like a save slot (its old version goes to Backups).
+void sync_active_named_save(const uint8_t *image) {
+    if (!g.settings.active_save_name[0]) return;
+    const int result = civ_save_games_sync_named(g.paths.saves_directory,
+                                                 g.settings.active_save_name, image,
+                                                 std::time(nullptr));
+    if (result == -2) {
+        set_status(format("The named save \"%s\" no longer exists; in-game saves now only "
+                          "update the current save.", g.settings.active_save_name));
+        set_active_named_save("");
+    } else if (result < 0) {
+        set_status(format("The named save \"%s\" could not be updated.",
+                          g.settings.active_save_name));
+    }
+}
+
 bool flush_battery_sram(bool force) {
     if (!g.game) return true;
     if (!force && !civilization_recomp_sram_dirty(g.game)) return true;
@@ -456,6 +483,7 @@ bool flush_battery_sram(bool force) {
     if (backup_failed)
         set_status("The save was written, but the previous save could not be backed up "
                    "to Saves/Backups.");
+    sync_active_named_save(image.data());
     return true;
 }
 
@@ -1864,7 +1892,10 @@ void show_save_games_window() {
 
 // Makes the save at `path` the cartridge save (the current one is backed up
 // first) and, with a ROM running, restarts it at the title screen.
-bool load_save_game(const std::string &path, const std::string &label) {
+// A named save (named_save = its name) becomes the active one, which later
+// in-game saves keep up to date; a backup leaves no save active.
+bool load_save_game(const std::string &path, const std::string &label,
+                    const std::string &named_save) {
     std::vector<uint8_t> image(kSramBytes);
     if (!civ_save_games_read(path.c_str(), image.data())) {
         set_status("That save could not be read: " + path);
@@ -1881,6 +1912,7 @@ bool load_save_game(const std::string &path, const std::string &label) {
         set_status(format("The save could not be written to %s.", g.paths.sram_path));
         return false;
     }
+    set_active_named_save(named_save.c_str());
     if (g.game) {
         if (!restart_game(image.data())) return false;
         set_status(format("Loaded \"%s\". Choose CONTINUE on the title screen.", label.c_str()));
@@ -1891,13 +1923,20 @@ bool load_save_game(const std::string &path, const std::string &label) {
     return true;
 }
 
-void keep_named_save(const char *source, const char *what) {
+// Keeping the current save under a name also makes it the active one.
+void keep_named_save(const char *source, const char *what, bool make_active) {
     char error[160] = {};
     if (civ_save_games_keep_named(g.paths.saves_directory, source, g.save_name_input, error,
                                   sizeof(error))) {
         char name[CIV_SAVE_GAMES_NAME_CAPACITY] = {};
         (void)civ_save_games_clean_name(g.save_name_input, name, sizeof(name));
-        set_status(format("Kept %s as \"%s\".", what, name));
+        if (make_active) {
+            set_active_named_save(name);
+            set_status(format("Kept %s as \"%s\". In-game saves now keep it up to date.",
+                              what, name));
+        } else {
+            set_status(format("Kept %s as \"%s\".", what, name));
+        }
         refresh_save_games();
     } else {
         set_status(error);
@@ -1908,17 +1947,24 @@ void draw_save_games_dialog() {
     bool open = true;
     begin_centered_window("Save Games", 600.0f, &open);
     const float ui = g.ui_scale;
+    const char *active = g.settings.active_save_name;
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 580.0f * ui);
     ImGui::TextUnformatted(
-        "The cartridge holds one save game, and every in-game save overwrites it. "
-        "Earlier saves are kept here automatically. Loading one first backs up the "
-        "current save, then restarts the game: choose CONTINUE on the title screen.");
+        "The cartridge holds one save game. Named saves work like save slots: load one, "
+        "and in-game saves keep it up to date (its earlier versions go to the backups). "
+        "Loading restarts the game: choose CONTINUE on the title screen.");
     ImGui::PopTextWrapPos();
 
-    std::string load_path, load_label, keep_source, delete_path;
+    std::string load_path, load_label, load_named, keep_source, delete_path, delete_name;
     bool keep_current = false;
 
     ImGui::SeparatorText("Current save");
+    if (active[0]) {
+        ImGui::Text("Playing: %s", active);
+    } else {
+        ImGui::TextDisabled("Not linked to a named save: in-game saves only update the "
+                            "current save.");
+    }
     struct stat info {};
     const bool has_current = stat(g.paths.sram_path, &info) == 0 && S_ISREG(info.st_mode);
     if (has_current) ImGui::Text("Last written %s", local_time_text(info.st_mtime).c_str());
@@ -1928,6 +1974,8 @@ void draw_save_games_dialog() {
     ImGui::BeginDisabled(!has_current);
     if (ImGui::Button("Keep current save under this name")) keep_current = true;
     ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Starts a new named save from the current one and makes it the\n"
+                          "one in-game saves keep up to date.");
     if (g.dialog_appearing) ImGui::SetItemDefaultFocus();
 
     ImGui::Spacing();
@@ -1939,15 +1987,20 @@ void draw_save_games_dialog() {
         const CivSaveGameEntry &entry = g.save_games[i];
         if (!entry.named) continue;
         any_named = true;
+        const bool playing = std::strcmp(entry.name, active) == 0;
         ImGui::PushID(static_cast<int>(i));
         if (g.save_delete_pending == entry.path) {
-            if (ImGui::Button("Delete for good")) delete_path = entry.path;
+            if (ImGui::Button("Delete for good")) {
+                delete_path = entry.path;
+                delete_name = entry.name;
+            }
             ImGui::SameLine();
             if (ImGui::Button("Keep it")) g.save_delete_pending.clear();
         } else {
             if (ImGui::Button("Load")) {
                 load_path = entry.path;
                 load_label = entry.name;
+                load_named = entry.name;
             }
             ImGui::SameLine();
             if (ImGui::Button("Delete")) g.save_delete_pending = entry.path;
@@ -1957,6 +2010,10 @@ void draw_save_games_dialog() {
         ImGui::TextUnformatted(entry.name);
         ImGui::SameLine();
         ImGui::TextDisabled("%s", local_time_text(entry.modified).c_str());
+        if (playing) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1.0f), "playing");
+        }
         ImGui::PopID();
     }
     if (!any_named)
@@ -1982,7 +2039,7 @@ void draw_save_games_dialog() {
         ImGui::PopID();
     }
     if (!any_backup)
-        ImGui::TextDisabled("None yet. One is made each time the save is about to change.");
+        ImGui::TextDisabled("None yet. One is made each time a save is about to change.");
     ImGui::EndChild();
 
     if (!g.status.empty()) ImGui::TextDisabled("%s", g.status.c_str());
@@ -1992,17 +2049,18 @@ void draw_save_games_dialog() {
     // Act after the window's widgets are complete.
     if (keep_current) {
         (void)flush_battery_sram(false);
-        keep_named_save(g.paths.sram_path, "the current save");
+        keep_named_save(g.paths.sram_path, "the current save", true);
     }
-    if (!keep_source.empty()) keep_named_save(keep_source.c_str(), "the backup");
+    if (!keep_source.empty()) keep_named_save(keep_source.c_str(), "the backup", false);
     if (!delete_path.empty()) {
-        set_status(civ_save_games_delete_named(g.paths.saves_directory, delete_path.c_str())
-                       ? "Named save deleted."
-                       : "The named save could not be deleted.");
+        const bool deleted =
+            civ_save_games_delete_named(g.paths.saves_directory, delete_path.c_str());
+        set_status(deleted ? "Named save deleted." : "The named save could not be deleted.");
+        if (deleted && delete_name == g.settings.active_save_name) set_active_named_save("");
         g.save_delete_pending.clear();
         refresh_save_games();
     }
-    if (!load_path.empty() && load_save_game(load_path, load_label)) {
+    if (!load_path.empty() && load_save_game(load_path, load_label, load_named)) {
         // Closing the dialog starts the restarted game.
         g.dialog_resume_after = g.game != nullptr;
         if (g.dialog == Dialog::SaveGames) close_dialog();

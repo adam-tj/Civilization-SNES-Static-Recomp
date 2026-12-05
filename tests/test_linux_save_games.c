@@ -153,6 +153,19 @@ int main(int argc, char **argv) {
     CHECK(civ_save_games_delete_named(saves, entries[0].path));
     CHECK(count_kind(saves, 1) == 1);
 
+    /* The active named save follows the cartridge save like a save slot. */
+    CHECK(civ_save_games_sync_named(saves, "Nobody", fill(0x50), start + 9100) == -2);
+    CHECK(civ_save_games_sync_named(saves, "../Civilization", fill(0x50), start + 9100) == -2);
+    CHECK(civ_save_games_named_path(saves, "Romans", path, sizeof(path)));
+    CHECK(civ_save_games_sync_named(saves, "Romans", fill(0x42), start + 9100) == 0);
+    CHECK(civ_save_games_sync_named(saves, "Romans", fill(0x50), start + 9200) == 1);
+    CHECK(civ_save_games_read(path, image) && image[0] == 0x50);
+    /* Its previous version is kept as a backup. */
+    CHECK(newest_backup_value(saves) == 0x42);
+    CHECK(civ_save_games_sync_named(saves, "Romans", fill(0x60), start + 9300) == 1);
+    CHECK(newest_backup_value(saves) == 0x50);
+    CHECK(count_kind(saves, 1) == 1 && count_kind(saves, 0) == CIV_SAVE_GAMES_AUTO_KEEP);
+
     /* A file of the wrong size is not a save. */
     CHECK(civ_linux_write_file_atomic(live, image, 100u));
     CHECK(!civ_save_games_read(live, image));

@@ -273,6 +273,33 @@ int civ_save_games_keep_named(const char *saves_dir, const char *source_path,
     return 1;
 }
 
+int civ_save_games_named_path(const char *saves_dir, const char *name, char *path,
+                              size_t capacity) {
+    char clean[CIV_SAVE_GAMES_NAME_CAPACITY];
+    char file[CIV_SAVE_GAMES_NAME_CAPACITY + 8u];
+    char dir[CIV_LINUX_PATH_CAPACITY];
+    /* Only names that are already clean, so nothing can point elsewhere. */
+    if (!name || !civ_save_games_clean_name(name, clean, sizeof(clean)) ||
+        strcmp(clean, name) != 0)
+        return 0;
+    snprintf(file, sizeof(file), "%s%s", clean, SAVE_SUFFIX);
+    return civ_linux_path_join(dir, sizeof(dir), saves_dir, "Named") &&
+           civ_linux_path_join(path, capacity, dir, file);
+}
+
+int civ_save_games_sync_named(const char *saves_dir, const char *name,
+                              const uint8_t image[CIV_SAVE_GAMES_SRAM_BYTES], time_t now) {
+    static uint8_t current[CIV_SAVE_GAMES_SRAM_BYTES];
+    char path[CIV_LINUX_PATH_CAPACITY];
+    if (!civ_save_games_named_path(saves_dir, name, path, sizeof(path)) ||
+        !civ_linux_regular_file_exists(path))
+        return -2;
+    if (civ_save_games_read(path, current) && memcmp(current, image, sizeof(current)) == 0)
+        return 0;
+    if (civ_save_games_backup_live(saves_dir, path, image, 0, now) < 0) return -1;
+    return civ_linux_write_file_atomic(path, image, CIV_SAVE_GAMES_SRAM_BYTES) ? 1 : -1;
+}
+
 int civ_save_games_delete_named(const char *saves_dir, const char *path) {
     char dir[CIV_LINUX_PATH_CAPACITY];
     size_t length;

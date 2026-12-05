@@ -244,6 +244,9 @@ static void apply_value(CivLinuxSettings *s, const char *section,
     } else if (strcmp(section, "ROM") == 0) {
         if (strcmp(key, "Path") == 0)
             (void)snprintf(s->rom_path, sizeof(s->rom_path), "%s", value);
+    } else if (strcmp(section, "Saves") == 0) {
+        if (strcmp(key, "ActiveNamedSave") == 0)
+            (void)snprintf(s->active_save_name, sizeof(s->active_save_name), "%s", value);
     }
 }
 
@@ -413,6 +416,8 @@ int civ_linux_settings_save(const CivLinuxSettings *s, const char *path) {
     append(&buffer, "Device=%s\n", s->audio_device);
     append(&buffer, "\n[ROM]\n");
     append(&buffer, "Path=%s\n", s->rom_path);
+    append(&buffer, "\n[Saves]\n");
+    append(&buffer, "ActiveNamedSave=%s\n", s->active_save_name);
     saved = !buffer.failed &&
             civ_linux_write_file_atomic(path, buffer.data, buffer.length);
     free(buffer.data);

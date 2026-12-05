@@ -57,6 +57,7 @@ int main(int argc, char **argv) {
     original.pause_on_focus_loss = 1;
     original.auto_run_on_load = 1;
     original.skip_intro = 0;
+    snprintf(original.active_save_name, sizeof(original.active_save_name), "Germans (main)");
     original.fullscreen_on_play = 1;
     original.show_fps_counter = 1;
     original.ntsc_frame_lock = 0;

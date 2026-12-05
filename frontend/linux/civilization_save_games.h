@@ -65,6 +65,18 @@ int civ_save_games_clean_name(const char *text, char *name, size_t capacity);
 int civ_save_games_keep_named(const char *saves_dir, const char *source_path,
                               const char *name, char *error, size_t error_capacity);
 
+/* Keeps the named save `name` equal to `image` (the cartridge save just
+   written), so a loaded named save behaves like a save slot. Its previous
+   version goes to Backups first (unless already the newest backup).
+   Returns 1 when updated, 0 when already equal, -1 on error, -2 when no
+   such named save exists (or the name is not a clean save name). */
+int civ_save_games_sync_named(const char *saves_dir, const char *name,
+                              const uint8_t image[CIV_SAVE_GAMES_SRAM_BYTES], time_t now);
+
+/* Path of the named save `name` (must already be a clean name). */
+int civ_save_games_named_path(const char *saves_dir, const char *name, char *path,
+                              size_t capacity);
+
 /* Deletes a named save given its path inside saves_dir/Named. */
 int civ_save_games_delete_named(const char *saves_dir, const char *path);
 
