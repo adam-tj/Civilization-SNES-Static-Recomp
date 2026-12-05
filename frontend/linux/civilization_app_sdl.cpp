@@ -19,6 +19,7 @@ extern "C" {
 #include "civilization_input_latch.h"
 #include "civilization_intro_skip.h"
 #include "civilization_paths_linux.h"
+#include "civilization_save_games.h"
 #include "civilization_settings_linux.h"
 }
 
@@ -57,7 +58,7 @@ constexpr uint64_t kGamepadCaptureTimeoutNs = 10ull * 1000000000ull;
 
 enum class Dialog {
     None, Welcome, About, Settings, Controls, Audio, SnapshotSave,
-    SnapshotLoad, Failure, Message, RomPath
+    SnapshotLoad, Failure, Message, RomPath, SaveGames
 };
 
 struct App {
@@ -155,6 +156,11 @@ struct App {
     std::string message_title;
     std::string message_text;
     char rom_path_input[CIV_LINUX_PATH_CAPACITY] = {};
+
+    // Save games dialog.
+    std::vector<CivSaveGameEntry> save_games;
+    char save_name_input[CIV_SAVE_GAMES_NAME_CAPACITY] = {};
+    std::string save_delete_pending;  // path of the named save awaiting confirmation
     std::vector<std::string> audio_devices;
 
     // Smoke-test hook: CIVILIZATION_SNES_RECOMP_UI_CAPTURE=<file.bmp> saves
@@ -432,13 +438,24 @@ bool flush_battery_sram(bool force) {
     if (!force && !civilization_recomp_sram_dirty(g.game)) return true;
     std::vector<uint8_t> image(kSramBytes);
     if (!civ_linux_ensure_directory(g.paths.saves_directory) ||
-        !civilization_recomp_sram_copy(g.game, image.data(), image.size()) ||
-        !civ_linux_write_file_atomic(g.paths.sram_path, image.data(), image.size())) {
+        !civilization_recomp_sram_copy(g.game, image.data(), image.size())) {
+        set_status(format("Battery SRAM could not be written to %s.", g.paths.sram_path));
+        return false;
+    }
+    // Keep the save being replaced (Saves/Backups); a failed backup is
+    // reported but never stops the game's own save from being written.
+    const bool backup_failed =
+        civ_save_games_backup_live(g.paths.saves_directory, g.paths.sram_path,
+                                   image.data(), 1, std::time(nullptr)) < 0;
+    if (!civ_linux_write_file_atomic(g.paths.sram_path, image.data(), image.size())) {
         set_status(format("Battery SRAM could not be written to %s.", g.paths.sram_path));
         return false;
     }
     civilization_recomp_sram_mark_clean(g.game);
     g.sram_last_flush_frame = civilization_recomp_current_frame(g.game);
+    if (backup_failed)
+        set_status("The save was written, but the previous save could not be backed up "
+                   "to Saves/Backups.");
     return true;
 }
 
@@ -599,23 +616,35 @@ void begin_intro_skip() {
     set_intro_audio_muted(g.intro_skip_active);
 }
 
-void reset_game() {
-    if (!g.game) return;
-    (void)flush_battery_sram(true);
+// Cold-resets the ROM. With `sram`, the cartridge save is replaced by that
+// 32 KiB image first (loading a save game); otherwise it is kept, as on a
+// real console. Leaves the game paused; returns false on failure.
+bool restart_game(const uint8_t *sram) {
     pause_game(nullptr);
     close_audio();
     char error[256] = {};
-    if (!civilization_recomp_reset(g.game, error, sizeof(error))) {
+    if (!civilization_recomp_reset(g.game, error, sizeof(error)) ||
+        (sram && !civilization_recomp_sram_load(g.game, sram, kSramBytes, error,
+                                                sizeof(error)))) {
         set_status(error[0] ? error : "Unable to reset the ROM.");
         show_message("Reset failed", "The ROM could not be reset.");
         (void)open_audio();
-        return;
+        return false;
     }
+    if (sram) civilization_recomp_sram_mark_clean(g.game);
+    g.sram_last_flush_frame = 0u;
     (void)open_audio();
     g.loaded_snapshot_slot = -1;
     reset_frame_statistics();
     g.frame_dirty = true;
     begin_intro_skip();
+    return true;
+}
+
+void reset_game() {
+    if (!g.game) return;
+    (void)flush_battery_sram(true);
+    if (!restart_game(nullptr)) return;
     set_status("ROM returned to the real cold-reset frame.");
     play_game();
 }
@@ -1801,6 +1830,185 @@ void draw_rom_path_dialog() {
     if (!accepted.empty()) select_rom_path(accepted);
 }
 
+// ---------------------------------------------------------------- save games
+
+std::string local_time_text(time_t when) {
+    char text[64] = "date unavailable";
+    struct tm local {};
+    if (localtime_r(&when, &local)) std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local);
+    return text;
+}
+
+void refresh_save_games() {
+    std::vector<CivSaveGameEntry> list(CIV_SAVE_GAMES_MAX_LIST);
+    const int count = civ_save_games_list(g.paths.saves_directory, list.data(),
+                                          static_cast<int>(list.size()));
+    list.resize(static_cast<size_t>(std::max(count, 0)));
+    g.save_games.swap(list);
+}
+
+void show_save_games_window() {
+    if (g.dialog != Dialog::None) return;
+    // The file on disk should hold the game's latest save before copying it.
+    (void)flush_battery_sram(false);
+    refresh_save_games();
+    const time_t now = std::time(nullptr);
+    struct tm local {};
+    if (!localtime_r(&now, &local) ||
+        !std::strftime(g.save_name_input, sizeof(g.save_name_input), "Save %Y-%m-%d %H.%M",
+                       &local))
+        std::snprintf(g.save_name_input, sizeof(g.save_name_input), "My save");
+    g.save_delete_pending.clear();
+    open_dialog(Dialog::SaveGames, "Paused while Save Games is open.");
+}
+
+// Makes the save at `path` the cartridge save (the current one is backed up
+// first) and, with a ROM running, restarts it at the title screen.
+bool load_save_game(const std::string &path, const std::string &label) {
+    std::vector<uint8_t> image(kSramBytes);
+    if (!civ_save_games_read(path.c_str(), image.data())) {
+        set_status("That save could not be read: " + path);
+        return false;
+    }
+    if (g.game && !flush_battery_sram(true)) return false;
+    if (civ_save_games_backup_live(g.paths.saves_directory, g.paths.sram_path, image.data(),
+                                   0, std::time(nullptr)) < 0) {
+        set_status("The current save could not be backed up, so nothing was changed.");
+        return false;
+    }
+    if (!civ_linux_ensure_directory(g.paths.saves_directory) ||
+        !civ_linux_write_file_atomic(g.paths.sram_path, image.data(), image.size())) {
+        set_status(format("The save could not be written to %s.", g.paths.sram_path));
+        return false;
+    }
+    if (g.game) {
+        if (!restart_game(image.data())) return false;
+        set_status(format("Loaded \"%s\". Choose CONTINUE on the title screen.", label.c_str()));
+    } else {
+        set_status(format("\"%s\" is now the cartridge save. Run the ROM and choose CONTINUE.",
+                          label.c_str()));
+    }
+    return true;
+}
+
+void keep_named_save(const char *source, const char *what) {
+    char error[160] = {};
+    if (civ_save_games_keep_named(g.paths.saves_directory, source, g.save_name_input, error,
+                                  sizeof(error))) {
+        char name[CIV_SAVE_GAMES_NAME_CAPACITY] = {};
+        (void)civ_save_games_clean_name(g.save_name_input, name, sizeof(name));
+        set_status(format("Kept %s as \"%s\".", what, name));
+        refresh_save_games();
+    } else {
+        set_status(error);
+    }
+}
+
+void draw_save_games_dialog() {
+    bool open = true;
+    begin_centered_window("Save Games", 600.0f, &open);
+    const float ui = g.ui_scale;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 580.0f * ui);
+    ImGui::TextUnformatted(
+        "The cartridge holds one save game, and every in-game save overwrites it. "
+        "Earlier saves are kept here automatically. Loading one first backs up the "
+        "current save, then restarts the game: choose CONTINUE on the title screen.");
+    ImGui::PopTextWrapPos();
+
+    std::string load_path, load_label, keep_source, delete_path;
+    bool keep_current = false;
+
+    ImGui::SeparatorText("Current save");
+    struct stat info {};
+    const bool has_current = stat(g.paths.sram_path, &info) == 0 && S_ISREG(info.st_mode);
+    if (has_current) ImGui::Text("Last written %s", local_time_text(info.st_mtime).c_str());
+    else ImGui::TextDisabled("No save yet.");
+    ImGui::SetNextItemWidth(300.0f * ui);
+    ImGui::InputText("Name", g.save_name_input, sizeof(g.save_name_input));
+    ImGui::BeginDisabled(!has_current);
+    if (ImGui::Button("Keep current save under this name")) keep_current = true;
+    ImGui::EndDisabled();
+    if (g.dialog_appearing) ImGui::SetItemDefaultFocus();
+
+    ImGui::Spacing();
+    ImGui::BeginChild("##savegames", ImVec2(0.0f, 300.0f * ui),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
+    ImGui::SeparatorText("Named saves");
+    bool any_named = false, any_backup = false;
+    for (size_t i = 0; i < g.save_games.size(); ++i) {
+        const CivSaveGameEntry &entry = g.save_games[i];
+        if (!entry.named) continue;
+        any_named = true;
+        ImGui::PushID(static_cast<int>(i));
+        if (g.save_delete_pending == entry.path) {
+            if (ImGui::Button("Delete for good")) delete_path = entry.path;
+            ImGui::SameLine();
+            if (ImGui::Button("Keep it")) g.save_delete_pending.clear();
+        } else {
+            if (ImGui::Button("Load")) {
+                load_path = entry.path;
+                load_label = entry.name;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Delete")) g.save_delete_pending = entry.path;
+        }
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(entry.name);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", local_time_text(entry.modified).c_str());
+        ImGui::PopID();
+    }
+    if (!any_named)
+        ImGui::TextDisabled("None yet. Keep the current save or a backup under a name.");
+
+    ImGui::SeparatorText(format("Automatic backups (newest %d kept)",
+                                CIV_SAVE_GAMES_AUTO_KEEP).c_str());
+    for (size_t i = 0; i < g.save_games.size(); ++i) {
+        const CivSaveGameEntry &entry = g.save_games[i];
+        if (entry.named) continue;
+        any_backup = true;
+        ImGui::PushID(static_cast<int>(i));
+        const std::string when = local_time_text(entry.modified);
+        if (ImGui::Button("Load")) {
+            load_path = entry.path;
+            load_label = "backup from " + when;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Keep under name")) keep_source = entry.path;
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Saved %s", when.c_str());
+        ImGui::PopID();
+    }
+    if (!any_backup)
+        ImGui::TextDisabled("None yet. One is made each time the save is about to change.");
+    ImGui::EndChild();
+
+    if (!g.status.empty()) ImGui::TextDisabled("%s", g.status.c_str());
+    if (dialog_button("Close")) open = false;
+    end_centered_window(open);
+
+    // Act after the window's widgets are complete.
+    if (keep_current) {
+        (void)flush_battery_sram(false);
+        keep_named_save(g.paths.sram_path, "the current save");
+    }
+    if (!keep_source.empty()) keep_named_save(keep_source.c_str(), "the backup");
+    if (!delete_path.empty()) {
+        set_status(civ_save_games_delete_named(g.paths.saves_directory, delete_path.c_str())
+                       ? "Named save deleted."
+                       : "The named save could not be deleted.");
+        g.save_delete_pending.clear();
+        refresh_save_games();
+    }
+    if (!load_path.empty() && load_save_game(load_path, load_label)) {
+        // Closing the dialog starts the restarted game.
+        g.dialog_resume_after = g.game != nullptr;
+        if (g.dialog == Dialog::SaveGames) close_dialog();
+    }
+}
+
 // Controller "back" (east face button, Xbox B / PlayStation Circle).
 bool gamepad_back_pressed() {
     return !any_capture_active() &&
@@ -1842,6 +2050,7 @@ void draw_dialogs() {
         case Dialog::Failure: draw_failure_dialog(); break;
         case Dialog::Message: draw_text_dialog(g.message_title.c_str(), g.message_text); break;
         case Dialog::RomPath: draw_rom_path_dialog(); break;
+        case Dialog::SaveGames: draw_save_games_dialog(); break;
         case Dialog::None: break;
     }
 }
@@ -1876,6 +2085,7 @@ float draw_main_menu() {
             show_snapshot_window(true);
         if (ImGui::MenuItem("Load Snapshot...", "F3", false, idle && g.game))
             show_snapshot_window(false);
+        if (ImGui::MenuItem("Save Games...", nullptr, false, idle)) show_save_games_window();
         if (ImGui::MenuItem("Capture Game Frame", "F8", false, idle && g.game))
             capture_core_screenshot();
         ImGui::Separator();
@@ -1991,6 +2201,7 @@ void draw_pause_panel() {
     if (ImGui::Button(load_current.c_str(), size)) load_current_snapshot();
     if (ImGui::Button("Save snapshot...", size)) show_snapshot_window(true);
     if (ImGui::Button("Load snapshot...", size)) show_snapshot_window(false);
+    if (ImGui::Button("Save games...", size)) show_save_games_window();
     if (ImGui::Button("Capture game frame", size)) capture_core_screenshot();
     if (ImGui::Button("Reset ROM", size)) reset_game();
     if (ImGui::Button("Open another ROM...", size)) browse_for_rom();
@@ -2352,6 +2563,9 @@ int main(int argc, char **argv) {
         fatal(error);
         return 1;
     }
+    // One backup of the save as it was at launch (skipped if unchanged).
+    (void)civ_save_games_backup_live(g.paths.saves_directory, g.paths.sram_path,
+                                     nullptr, 0, std::time(nullptr));
     bool settings_existed = civ_linux_settings_load(&g.settings, g.paths.settings_path) != 0;
     if (!settings_existed) save_settings();
     apply_display_backend_hint();
@@ -2446,6 +2660,10 @@ int main(int argc, char **argv) {
             if (std::strcmp(entry.name, name) != 0) continue;
             if (g.dialog != Dialog::None) close_dialog();
             open_dialog(entry.dialog, nullptr);
+        }
+        if (std::strcmp(name, "savegames") == 0) {
+            if (g.dialog != Dialog::None) close_dialog();
+            show_save_games_window();
         }
     }
 
