@@ -14,6 +14,7 @@
 
 extern "C" {
 #include "civilization_app_core.h"
+#include "civilization_app_icon.h"
 #include "civilization_audio_sdl.h"
 #include "civilization_gamepad_sdl.h"
 #include "civilization_input_latch.h"
@@ -298,6 +299,26 @@ void update_window_title() {
         title = format("%s - Launcher", kAppTitle);
     }
     SDL_SetWindowTitle(g.window, title.c_str());
+}
+
+// Window icon (X11 title bars and window lists; Wayland desktops use the
+// .desktop file's icon instead), with sharp 2x and 4x versions for HiDPI.
+void set_window_icon() {
+    SDL_Surface *icon = SDL_CreateSurfaceFrom(
+        CIV_APP_ICON_SIZE, CIV_APP_ICON_SIZE, SDL_PIXELFORMAT_ARGB8888,
+        const_cast<uint32_t *>(civ_app_icon_argb), CIV_APP_ICON_SIZE * 4);
+    if (!icon) return;
+    for (int scale : {2, 4}) {
+        SDL_Surface *larger = SDL_ScaleSurface(icon, CIV_APP_ICON_SIZE * scale,
+                                               CIV_APP_ICON_SIZE * scale,
+                                               SDL_SCALEMODE_NEAREST);
+        if (larger) {
+            (void)SDL_AddSurfaceAlternateImage(icon, larger);
+            SDL_DestroySurface(larger);
+        }
+    }
+    (void)SDL_SetWindowIcon(g.window, icon);
+    SDL_DestroySurface(icon);
 }
 
 // In a whole-number scale mode, sizes the (windowed) window to the picture
@@ -2656,6 +2677,7 @@ int main(int argc, char **argv) {
     // Small enough for the 1x whole-number scale.
     SDL_SetWindowMinimumSize(g.window, static_cast<int>(CIVILIZATION_RECOMP_FRAME_WIDTH),
                              static_cast<int>(CIVILIZATION_RECOMP_FRAME_HEIGHT));
+    set_window_icon();
     fit_window_to_scale();
     g.renderer = SDL_CreateRenderer(g.window, nullptr);
     if (!g.renderer) {

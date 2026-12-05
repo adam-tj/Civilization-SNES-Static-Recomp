@@ -9,5 +9,6 @@ result-*
 *.state
 *.wav
 *.png
+!frontend/linux/icons/*.png
 __pycache__/
 *.py[cod]

@@ -172,6 +172,14 @@ if(CIVILIZATION_BUILD_LINUX_FRONTEND)
         DESTINATION "${CMAKE_INSTALL_DATADIR}/civilization-snes-recomp")
     install(FILES frontend/linux/civilization-snes-recomp.desktop
         DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+    # Application icon (original pixel art, tools/packaging/make_linux_icon.py).
+    install(FILES frontend/linux/icons/civilization-snes-recomp.svg
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
+    foreach(icon_size 32 64 128 256)
+        install(FILES frontend/linux/icons/civilization-snes-recomp-${icon_size}.png
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${icon_size}x${icon_size}/apps"
+            RENAME civilization-snes-recomp.png)
+    endforeach()
     install(FILES
             README.md
             ROM-REQUIREMENTS.txt
